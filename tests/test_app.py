@@ -176,7 +176,7 @@ def test_pod_no_substring_false_positives():
 
 
 def test_negative_ev_branch_and_clean_issuer_dossier():
-    # M1: ops=80, amt=100, avs+cvv matched must NOT crash
+    # M1 & R3-Minor 4: ops=80, amt=100, avs+cvv matched has negative EV even at reachable max -> MUST return accept
     inp = DisputeInput(
         platform="stripe",
         reason_code="fraudulent",
@@ -192,12 +192,108 @@ def test_negative_ev_branch_and_clean_issuer_dossier():
     )
     rules = evaluate_deterministic_rules(inp)
     dec = compute_final_decision(inp, rules, None)
-    assert dec["verdict"] in ("collect_more", "accept")
+    assert dec["verdict"] == "accept"
     # Minor 8: Part B clean issuer submission must NOT contain internal P(win) or CVV=No
     part_b = dec["dossier_markdown"].split("## Part B")[1]
     assert "P(win)" not in part_b
     assert "CVV match=No" not in part_b
     assert "3DS=No" not in part_b
+
+
+def test_r3_n3_attainable_ev_with_mocked_ai_gaps():
+    # Critic R3 Major N3: mocked AI gap on amount=100, counter_fee=20, AVS+CVV true, no CE3/3DS (max reachable p=0.784 -> 74.08 before ops).
+    # ops_cost 50..70 CAN become profitable if gap closed -> collect_more; ops_cost 75..89 CANNOT -> accept!
+    ai_with_gap = {
+        "status": "ok",
+        "model": "reax-1.5",
+        "tier": "EU",
+        "execution_region": "eu-fin",
+        "answers": {
+            "evidence_strength": {"noul": 0.42},
+            "dispute_outcome": {"score": 1},
+            "critical_gap": {"choice": "missing_delivery_or_usage_proof", "confidence": 0.55},
+        },
+    }
+    for ops in (50.0, 60.0, 70.0):
+        inp = DisputeInput(
+            platform="stripe",
+            reason_code="fraudulent",
+            currency="EUR",
+            amount=100.0,
+            ops_cost=ops,
+            counter_fee=20.0,
+            days_to_deadline=7,
+            avs_match=True,
+            cvv_match=True,
+            support_chat="Short confirmation note from billing email on file.",
+            usage_and_tracking="Login IP 10.0.0.1 recorded twice after purchase.",
+        )
+        dec = compute_final_decision(inp, evaluate_deterministic_rules(inp), ai_with_gap)
+        assert dec["verdict"] == "collect_more", f"Expected collect_more for ops={ops}, got {dec['verdict']}"
+
+    for ops in (75.0, 80.0, 89.0):
+        inp = DisputeInput(
+            platform="stripe",
+            reason_code="fraudulent",
+            currency="EUR",
+            amount=100.0,
+            ops_cost=ops,
+            counter_fee=20.0,
+            days_to_deadline=7,
+            avs_match=True,
+            cvv_match=True,
+            support_chat="Short confirmation note from billing email on file.",
+            usage_and_tracking="Login IP 10.0.0.1 recorded twice after purchase.",
+        )
+        dec = compute_final_decision(inp, evaluate_deterministic_rules(inp), ai_with_gap)
+        assert dec["verdict"] == "accept", f"Expected accept for ops={ops}, got {dec['verdict']}"
+        assert not any("submit" in a.lower() for a in dec["action_items"])
+
+
+def test_r3_nonfinite_and_malformed_inputs(env_and_client):
+    tmp, client = env_and_client
+    # R3-Minor 1: Public /api/check rejects NaN / Infinity / 1e999 with 422 (never 500)
+    for raw_body in [
+        '{"amount": 100, "ops_cost": NaN, "reason_code": "fraudulent"}',
+        '{"amount": 100, "ops_cost": 1e999, "reason_code": "fraudulent"}',
+        '{"amount": NaN, "reason_code": "fraudulent"}',
+        '{"amount": 100, "counter_fee": Infinity, "reason_code": "fraudulent"}',
+    ]:
+        r = client.post(
+            "/api/check",
+            content=raw_body,
+            headers={"Content-Type": "application/json", "X-ChargeGate-Test": "1"},
+        )
+        assert r.status_code == 422, f"Expected 422 for {raw_body}, got {r.status_code}"
+
+    # R3-Minor 2: REST API rejects OverflowError, non-finite due_by/ints, non-dict card with 400 (never 500)
+    store = Store(tmp, "test-salt-12345")
+    raw_key, _ = store.create_or_get_pro_key(
+        stripe_session_id="cs_r3_m2",
+        stripe_customer_id="cus_r3_m2",
+        stripe_subscription_id=None,
+        plan="starter",
+    )
+    huge_int = "9" * 400
+    for raw_body in [
+        '{"amount": 100, "reason_code": "fraudulent", "days_to_deadline": Infinity}',
+        '{"amount": 100, "reason_code": "fraudulent", "ce3_prior_tx_count": 1e999}',
+        f'{{"amount": {huge_int}, "reason_code": "fraudulent"}}',
+        f'{{"amount": 100, "ops_cost": {huge_int}, "reason_code": "fraudulent"}}',
+        '{"amount": 100, "reason_code": "fraudulent", "payment_method_details": {"card": "visa"}}',
+        '{"amount": 100, "reason_code": "fraudulent", "evidence_details": {"due_by": NaN}}',
+        '{"amount": 100, "reason_code": "fraudulent", "evidence_details": {"due_by": Infinity}}',
+    ]:
+        r = client.post(
+            "/api/v1/disputes/check",
+            content=raw_body,
+            headers={"Content-Type": "application/json", "X-API-Key": raw_key},
+        )
+        if "payment_method_details" in raw_body:
+            # Non-dict card safely falls back to default card_network without crashing
+            assert r.status_code == 200, f"Expected 200 for string card fallback, got {r.status_code}"
+        else:
+            assert r.status_code == 400, f"Expected 400 for {raw_body[:60]}, got {r.status_code}"
 
 
 def test_sample_vs_custom_quotas_and_monthly_plan_limit(env_and_client):

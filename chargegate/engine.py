@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 ReasonCode = Literal[
@@ -547,6 +547,48 @@ def evaluate_deterministic_rules(inp: DisputeInput) -> RuleAssessment:
     )
 
 
+def _compute_reachable_p_win(
+    inp: DisputeInput,
+    rules: RuleAssessment,
+    *,
+    ai_available: bool,
+    has_score_norm: bool,
+) -> float:
+    """Compute the highest win-readiness score reachable by closing only the flagged closable gaps."""
+    if rules.deadline_expired:
+        return 0.02
+    missing_keys = {c.key for c in rules.missing_critical}
+    updates: dict[str, Any] = {}
+    if "avs_cvv" in missing_keys:
+        updates["avs_match"] = True
+        updates["cvv_match"] = True
+    if missing_keys & {"usage_delivery", "usage_logs", "fulfillment", "narrative"}:
+        if len(inp.usage_and_tracking.strip()) < 25:
+            updates["usage_and_tracking"] = "Corroborating usage or fulfillment documentation attached."
+    if "tracking" in missing_keys:
+        updates["tracking_delivered"] = True
+    if "addr_match" in missing_keys:
+        updates["address_match"] = True
+    if "pod" in missing_keys:
+        updates["pod_or_signature_attached"] = True
+    if "policy" in missing_keys:
+        updates["policy_disclosed"] = True
+    if "support_chat" in missing_keys:
+        if len(inp.support_chat.strip()) < 25:
+            updates["support_chat"] = "Customer support correspondence attached."
+
+    reachable_rules = evaluate_deterministic_rules(replace(inp, **updates)) if updates else rules
+    if ai_available:
+        best_ai_blend = (0.58 * 1.0 + 0.42 * 0.95) if has_score_norm else 1.0
+        raw_reach = 0.65 * best_ai_blend + 0.35 * reachable_rules.rule_prior
+        if reachable_rules.ce3_qualified:
+            raw_reach = max(raw_reach, 0.76)
+        p_reach = max(reachable_rules.hard_floor_min_p, min(reachable_rules.hard_cap_max_p, raw_reach))
+    else:
+        p_reach = max(0.03, min(reachable_rules.hard_cap_max_p, reachable_rules.rule_prior))
+    return round(max(0.02, min(0.95, p_reach)), 3)
+
+
 def compute_final_decision(
     inp: DisputeInput,
     rules: RuleAssessment,
@@ -609,8 +651,19 @@ def compute_final_decision(
     contradiction_flag = ai_critical_gap == "contradiction_in_support_chat"
     unprofitable_even_at_100 = inp.amount <= inp.ops_cost
 
-    # N3 fix: consistent EV gate logic — never recommend COLLECT MORE when unprofitable even at 100% win
-    # or when EV <= 0 and no closable gap exists.
+    # N3 attainability check: when EV <= 0, only recommend collect_more if closing all flagged gaps
+    # can actually reach positive net EV under the same scoring formula.
+    p_win_reachable = _compute_reachable_p_win(
+        inp,
+        rules,
+        ai_available=bool(ai_available and p_ai_noul is not None),
+        has_score_norm=p_ai_score_norm is not None,
+    )
+    ev_reachable = round(
+        p_win_reachable * inp.amount - ((1.0 - p_win_reachable) * inp.counter_fee + inp.ops_cost),
+        2,
+    )
+
     if rules.deadline_expired:
         verdict = "accept"
         verdict_label = "ACCEPT LOSS (DEADLINE EXPIRED)"
@@ -623,20 +676,27 @@ def compute_final_decision(
             f"({inp.ops_cost:.2f} {inp.currency}), so fighting loses money even at 100% win odds "
             f"(net EV {ev_net:+.2f} {inp.currency})."
         )
-    elif contradiction_flag and p_win < 0.30:
+    elif contradiction_flag and (p_win < 0.35 or ev_net <= 0):
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
         verdict_reason = (
             f"Support log contradicts the merchant rebuttal (estimated win readiness {round(p_win * 100)}%, "
             f"net EV {ev_net:+.2f} {inp.currency}). Save ops time and avoid extra countered-dispute fees."
         )
-    elif ev_net <= 0 and (not has_closable_gap or p_win < 0.35):
+    elif ev_net <= 0 and (not has_closable_gap or ev_reachable <= 0 or inp.days_to_deadline < 2):
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
-        verdict_reason = (
-            f"Expected net EV is negative ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
-            f"(break-even requires >= {round(breakeven_p * 100)}%). Accepting saves ops time and countered fees."
-        )
+        if has_closable_gap and ev_reachable <= 0:
+            verdict_reason = (
+                f"Expected net EV is negative ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
+                f"(break-even requires >= {round(breakeven_p * 100)}%; even closing all gaps peaks at ~{round(p_win_reachable * 100)}% / "
+                f"{ev_reachable:+.2f} {inp.currency}). Accepting saves ops time and countered fees."
+            )
+        else:
+            verdict_reason = (
+                f"Expected net EV is negative ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
+                f"(break-even requires >= {round(breakeven_p * 100)}%). Accepting saves ops time and countered fees."
+            )
     elif p_win >= 0.56 and ev_net > 0 and not has_blocking_missing and ai_critical_gap in (None, "none_ready_to_submit", "weak_rebuttal_narrative"):
         verdict = "submit"
         verdict_label = "SUBMIT EVIDENCE NOW"
@@ -644,12 +704,13 @@ def compute_final_decision(
             f"Strong evidence package (estimated win readiness {round(p_win * 100)}%, expected net EV +{ev_net:.2f} {inp.currency}). "
             f"Review and paste the clean issuer submission text below before the {inp.days_to_deadline}-day cutoff."
         )
-    elif has_closable_gap and inp.days_to_deadline >= 2 and not contradiction_flag and (ev_net > 0 or inp.amount > inp.ops_cost + inp.counter_fee * 0.5):
+    elif has_closable_gap and inp.days_to_deadline >= 2 and not contradiction_flag and (ev_net > 0 or ev_reachable > 0):
         verdict = "collect_more"
         verdict_label = "COLLECT MISSING PROOF FIRST"
         verdict_reason = (
             f"Estimated win readiness is {round(p_win * 100)}% (EV {ev_net:+.2f} {inp.currency}), and closable evidence gaps "
-            f"remain. Collect the missing items listed below before your {inp.days_to_deadline}-day cutoff, then re-check."
+            f"remain (closing gaps can reach ~{round(p_win_reachable * 100)}% / {ev_reachable:+.2f} {inp.currency}). "
+            f"Collect the missing items listed below before your {inp.days_to_deadline}-day cutoff, then re-check."
         )
     else:
         verdict = "accept"

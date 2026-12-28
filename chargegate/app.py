@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -66,10 +67,10 @@ class CheckRequest(BaseModel):
     card_network: CardNetwork = "visa"
     reason_code: ReasonCode = "fraudulent"
     currency: Literal["EUR", "USD", "GBP"] = "EUR"
-    amount: float = Field(..., gt=0, le=250_000)
-    dispute_fee: float = Field(20.0, ge=0, le=500)
-    counter_fee: float = Field(20.0, ge=0, le=500)
-    ops_cost: float = Field(15.0, ge=0, le=1000)
+    amount: float = Field(..., gt=0, le=250_000, allow_inf_nan=False)
+    dispute_fee: float = Field(20.0, ge=0, le=500, allow_inf_nan=False)
+    counter_fee: float = Field(20.0, ge=0, le=500, allow_inf_nan=False)
+    ops_cost: float = Field(15.0, ge=0, le=1000, allow_inf_nan=False)
     days_to_deadline: int = Field(10, ge=0, le=120)
     avs_match: bool = False
     cvv_match: bool = False
@@ -758,8 +759,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=f"Field '{name}' must be a number.")
         try:
             v = float(raw_val)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail=f"Field '{name}' must be a valid number.")
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be a valid finite number.")
         if not math.isfinite(v) or v < min_v or v > max_v:
             raise HTTPException(status_code=400, detail=f"Field '{name}' must be between {min_v} and {max_v}.")
         return v
@@ -769,9 +770,11 @@ def create_app() -> FastAPI:
             return default
         if isinstance(raw_val, bool):
             raise HTTPException(status_code=400, detail=f"Field '{name}' must be an integer.")
+        if isinstance(raw_val, float) and not math.isfinite(raw_val):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be a finite integer.")
         try:
             v = int(raw_val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise HTTPException(status_code=400, detail=f"Field '{name}' must be an integer.")
         if v < min_v or v > max_v:
             raise HTTPException(status_code=400, detail=f"Field '{name}' must be between {min_v} and {max_v}.")
@@ -783,6 +786,8 @@ def create_app() -> FastAPI:
         if isinstance(raw_val, bool):
             return raw_val
         if isinstance(raw_val, (int, float)):
+            if isinstance(raw_val, float) and not math.isfinite(raw_val):
+                raise HTTPException(status_code=400, detail="Boolean fields must be true or false.")
             return raw_val != 0
         if isinstance(raw_val, str):
             low = raw_val.strip().lower()
@@ -845,8 +850,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Numeric 'amount' is required.")
         try:
             amount_num = float(amount_raw)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="Field 'amount' must be numeric.")
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=400, detail="Field 'amount' must be a finite number.")
         if not math.isfinite(amount_num):
             raise HTTPException(status_code=400, detail="Field 'amount' must be finite.")
         amount = amount_num / 100.0 if is_stripe_dispute_obj and isinstance(amount_raw, int) else amount_num
@@ -859,18 +864,25 @@ def create_app() -> FastAPI:
 
         days_to_deadline = 10
         ev_details = dispute_obj.get("evidence_details")
-        if isinstance(ev_details, dict) and isinstance(ev_details.get("due_by"), (int, float)) and not isinstance(ev_details.get("due_by"), bool):
-            secs_left = float(ev_details["due_by"]) - time.time()
+        if isinstance(ev_details, dict) and ev_details.get("due_by") is not None:
+            due_raw = ev_details.get("due_by")
+            if isinstance(due_raw, bool):
+                raise HTTPException(status_code=400, detail="Field 'evidence_details.due_by' must be a finite Unix timestamp.")
+            try:
+                due_val = float(due_raw)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(status_code=400, detail="Field 'evidence_details.due_by' must be a finite Unix timestamp.")
+            if not math.isfinite(due_val):
+                raise HTTPException(status_code=400, detail="Field 'evidence_details.due_by' must be a finite Unix timestamp.")
+            secs_left = due_val - time.time()
             days_to_deadline = max(0, min(120, math.ceil(secs_left / 86400.0)))
         elif "days_to_deadline" in dispute_obj:
             days_to_deadline = _parse_int_field(dispute_obj.get("days_to_deadline"), "days_to_deadline", 10, 0, 120)
 
-        # Minor 3 fix: read payment_method_details.card.brand from Stripe payloads when card_network is omitted
-        stripe_brand = (
-            ((dispute_obj.get("payment_method_details") or {}).get("card") or {}).get("brand")
-            if isinstance(dispute_obj.get("payment_method_details"), dict)
-            else None
-        )
+        # Minor 3 / R3-Minor 2 fix: safely type-check payment_method_details and nested card dict
+        pmd = dispute_obj.get("payment_method_details")
+        card_obj = pmd.get("card") if isinstance(pmd, dict) else None
+        stripe_brand = card_obj.get("brand") if isinstance(card_obj, dict) else None
         card_net_raw = str(dispute_obj.get("card_network") or stripe_brand or "visa").strip().lower()
         card_network: CardNetwork = card_net_raw if card_net_raw in {"visa", "mastercard", "amex", "other"} else "other"
 
@@ -985,6 +997,19 @@ def create_app() -> FastAPI:
         if not _is_test_or_bot(request):
             store.record_funnel_event(payload.event, payload.page)
         return {"ok": True}
+
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation_exception_handler(request: Request, exc: RequestValidationError):
+        def _sanitize(obj: Any) -> Any:
+            if isinstance(obj, float) and not math.isfinite(obj):
+                return str(obj)
+            if isinstance(obj, dict):
+                return {k: _sanitize(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_sanitize(v) for v in obj]
+            return obj
+
+        return JSONResponse(status_code=422, content={"detail": _sanitize(exc.errors())})
 
     @app.exception_handler(404)
     async def custom_404_handler(request: Request, exc: HTTPException):
