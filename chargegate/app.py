@@ -287,7 +287,7 @@ def create_app() -> FastAPI:
                         "name": "How much does Chargeflow cost compared to ChargeGate?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Chargeflow's published pricing (checked Dec 2026) is 25% of recovered dispute revenue after the initial $10,000 allowance plus $29 per alert. ChargeGate is a flat EUR 59/month with 0% success fee for up to 200 disputes/month. At 20 won EUR 150 disputes/month, 25% commission costs EUR 750/month versus EUR 59/month flat.",
+                            "text": "Chargeflow's published pricing (checked Dec 2026) is 25% of recovered dispute amounts after the initial $10,000 allowance plus $29 per alert. ChargeGate is a flat EUR 59/month with 0% success fee for up to 200 disputes/month. At 20 won EUR 150 disputes/month, 25% commission costs EUR 750/month versus EUR 59/month flat.",
                         },
                     },
                     {
