@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-test/
 venv/
 .pytest_cache/
 .heavy-run/

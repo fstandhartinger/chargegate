@@ -11,24 +11,25 @@
       (Email: <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>).
     </p>
 
-    <h2>2. Strict Zero-Retention for Dispute Evidence</h2>
+    <h2>2. Strict Zero-Retention for Dispute Evidence (Free &amp; Paid Use)</h2>
     <p>
       Dispute narratives, support chat excerpts, usage/tracking logs, and optional Proof-of-Delivery (POD) photos submitted to ChargeGate are processed exclusively in volatile memory to generate your evidence check and Markdown/PDF dossier. <strong>ChargeGate does not store submitted dispute content, customer communications, or uploaded images on disk, in databases, or in application logs, and never trains models on your inputs.</strong>
     </p>
     <p>
-      Semantic rubric evaluation is performed via <strong>Decision Models (<span class="mono-code">reax-1.5</span>)</strong> exclusively in the EU tier on attested EU Trusted Execution Environment (TEE) hardware under zero-prompt-logging defaults. We recommend minimizing personal data (e.g., redacting full card numbers — never paste full PAN/CVV numbers).
+      Semantic rubric evaluation is performed via <strong>Decision Models (<span class="mono-code">reax-1.5</span>)</strong> exclusively in the EU tier on EU-hosted TEE hardware under zero-prompt-logging defaults. Never paste full payment card numbers (PAN) or CVV/CVC codes. Our <a href="/dpa">GDPR Art. 28 DPA/AVV</a> applies to both free and paid business users.
     </p>
 
-    <h2>3. Essential Technical &amp; Billing Processing</h2>
+    <h2>3. Zero Cookies &amp; Essential Technical Processing</h2>
     <ul>
-      <li><strong>Rate-limit protection (Art. 6(1)(f) GDPR):</strong> For the free tier (3 checks/24h), we store a salted SHA-256 hash of the client IP address for up to 48 hours to enforce the daily free limit, then automatically delete it. An anonymous session cookie (<span class="mono-code">cg_anon</span>) is strictly necessary for quota display.</li>
-      <li><strong>Aggregate funnel counters:</strong> We count anonymous, IP-free aggregate events (page views, sample loads, check runs, checkout clicks) without third-party ad trackers or cookies.</li>
-      <li><strong>Subscription billing (Art. 6(1)(b) &amp; (c) GDPR):</strong> Paid subscriptions are processed by <strong>Stripe Payments Europe, Ltd.</strong> We store only the Stripe customer/subscription identifier and a salted hash of your ChargeGate API key to authenticate API calls.</li>
+      <li><strong>No cookies or ad trackers:</strong> ChargeGate sets <strong>no cookies</strong> and loads no third-party advertising or analytics scripts.</li>
+      <li><strong>Rate-limit protection (Art. 6(1)(f) GDPR):</strong> For the free tier, we store a salted SHA-256 hash of the client IP address for up to 48 hours solely to enforce daily free check limits, then automatically delete it.</li>
+      <li><strong>Aggregate funnel counters:</strong> We count anonymous, IP-free aggregate events (page views, sample loads, check runs, checkout clicks) with no cross-site tracking.</li>
+      <li><strong>Subscription billing (Art. 6(1)(b) &amp; (c) GDPR):</strong> Paid subscriptions are processed by <strong>Stripe Payments Europe, Ltd.</strong> We store only the Stripe customer/subscription identifier, a salted hash of your ChargeGate API key, and your monthly check count in our EU PostgreSQL database.</li>
     </ul>
 
     <h2>4. EU AI Act &amp; Human-in-the-Loop Classification</h2>
     <p>
-      ChargeGate is an internal merchant decision-support tool for checking dispute evidence completeness and expected value prior to representment. Final decisions to contest or accept a dispute remain strictly with a human operator; ChargeGate does not make automated legal or consumer credit decisions.
+      ChargeGate is an internal B2B merchant decision-support tool for checking dispute evidence completeness and expected value prior to representment. Final decisions to contest or accept a dispute remain strictly with a human operator; ChargeGate does not make automated legal or consumer credit decisions.
     </p>
 
     <h2>5. Your Rights under GDPR</h2>

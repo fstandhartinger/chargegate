@@ -3,11 +3,11 @@
 <section class="hero-band">
   <div class="container">
     <div class="eyebrow">0% Commission · Cancel Anytime · GDPR Art. 28 DPA Included</div>
-    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;">
+    <h1 style="margin:0 0 10px;font-size:clamp(1.65rem,3vw,2.4rem);letter-spacing:-0.03em;">
       Flat-Rate Pricing — Keep 100% of Every Dispute You Win
     </h1>
     <p class="hero-sub">
-      No 25–30% success fee. No per-alert surcharges. Start with 3 free checks/day without login, or subscribe in 1 click via Stripe Checkout.
+      No 25–30% success fee. No per-alert surcharges. Start with 3 free custom checks/day (+ 3 sample runs) without login, or subscribe in 1 click via Stripe Checkout.
     </p>
   </div>
 </section>
@@ -17,15 +17,15 @@
     <div class="pricing-grid">
       <div class="price-card">
         <div>
-          <h2 style="margin:0;font-size:1.25rem;">Free Pre-Check</h2>
+          <h2 style="margin:0;font-size:1.22rem;">Free Pre-Check</h2>
           <div class="price-amount">€0 <span class="price-unit">/ no login</span></div>
-          <p style="margin:0;font-size:0.86rem;color:var(--muted);">Evaluate live cases before paying anything.</p>
+          <p style="margin:0;font-size:0.85rem;color:var(--muted);">Evaluate live cases before paying anything.</p>
           <ul class="feature-list">
-            <li>3 dispute evidence checks per 24h</li>
+            <li>3 custom checks/24h + 3 built-in sample runs</li>
             <li>All 6 Stripe &amp; Shopify reason codes</li>
-            <li>Visa CE 3.0 deterministic verification</li>
-            <li>Live EU-TEE <span class="mono-code">reax-1.5</span> + optional POD photo</li>
-            <li>Copy / Markdown / PDF evidence dossier</li>
+            <li>Strict Visa CE 3.0 verification</li>
+            <li>Live EU-tier <span class="mono-code">reax-1.5</span> + optional POD photo</li>
+            <li>Two-part Markdown &amp; clean PDF dossier</li>
           </ul>
         </div>
         <a href="/#checker" class="btn btn-outline btn-block">Open Free Checker</a>
@@ -33,15 +33,15 @@
 
       <div class="price-card featured">
         <div>
-          <div class="eyebrow" style="margin-bottom:8px;">Best Value · Breaks Even at ~2 Disputes/mo</div>
-          <h2 style="margin:0;font-size:1.25rem;">Starter Flatrate</h2>
+          <div class="eyebrow" style="margin-bottom:8px;">0% Commission · Flat Rate</div>
+          <h2 style="margin:0;font-size:1.22rem;">Starter Flatrate</h2>
           <div class="price-amount">€59 <span class="price-unit">/ month net (+ VAT)</span></div>
-          <p style="margin:0;font-size:0.86rem;color:var(--muted);">For SaaS founders &amp; DTC stores with 5–200 disputes/month.</p>
+          <p style="margin:0;font-size:0.85rem;color:var(--muted);">Pays off once monthly won disputes exceed ~€236 vs. 25% fee.</p>
           <ul class="feature-list">
             <li><strong>0% success fee</strong> on all recovered dispute amounts</li>
             <li>Up to <strong>200 dispute pre-checks / month</strong></li>
-            <li>Instant API key + Stripe &amp; Shopify webhook endpoint</li>
-            <li>EU-TEE zero-retention processing (<span class="mono-code">reax-1.5</span>)</li>
+            <li>Instant API key + Backend REST API (<span class="mono-code">/api/v1/disputes/check</span>)</li>
+            <li>EU zero-retention processing (<span class="mono-code">reax-1.5</span>)</li>
             <li>Text + multimodal POD delivery photo scoring</li>
             <li>GDPR Art. 28 DPA/AVV included</li>
           </ul>
@@ -51,14 +51,14 @@
 
       <div class="price-card">
         <div>
-          <h2 style="margin:0;font-size:1.25rem;">Agency / Multi-Store</h2>
+          <h2 style="margin:0;font-size:1.22rem;">Agency / Multi-Store</h2>
           <div class="price-amount">€149 <span class="price-unit">/ month net (+ VAT)</span></div>
-          <p style="margin:0;font-size:0.86rem;color:var(--muted);">For multi-brand operators, agencies &amp; payment ops teams.</p>
+          <p style="margin:0;font-size:0.85rem;color:var(--muted);">For multi-brand operators, agencies &amp; payment ops teams.</p>
           <ul class="feature-list">
-            <li><strong>0% success fee</strong> across unlimited stores</li>
+            <li><strong>0% success fee</strong> across multiple stores</li>
             <li>Up to <strong>1,000 dispute pre-checks / month</strong></li>
-            <li>Multi-store Stripe &amp; Shopify webhook API</li>
-            <li>EU-TEE zero-retention + multimodal POD scoring</li>
+            <li>Backend REST API for Stripe &amp; Shopify workflows</li>
+            <li>EU zero-retention + multimodal POD scoring</li>
             <li>GDPR Art. 28 DPA/AVV included</li>
           </ul>
         </div>
@@ -67,8 +67,28 @@
     </div>
 
     <p class="source-note" style="margin-top:18px;">
-      B2B pricing in EUR net plus applicable VAT (EU reverse-charge VAT ID supported directly inside Stripe Checkout). Cancel or download invoices anytime via Stripe's self-service billing portal.
+      B2B pricing billed in EUR net plus applicable VAT (EU reverse-charge VAT ID supported in Stripe Checkout). Stripe may display a local-currency estimate in non-EUR browsers alongside the EUR price.
     </p>
+  </div>
+</section>
+
+<!-- Self-Service Stripe Billing Portal (M6 fix) -->
+<section class="section section-alt" id="manage-billing">
+  <div class="container">
+    <div class="card" style="max-width:640px;">
+      <h2 style="margin:0 0 6px;font-size:1.2rem;">Manage Existing Subscription / Cancel Anytime</h2>
+      <p style="margin:0 0 14px;color:var(--ink-2);font-size:0.9rem;">
+        Enter your ChargeGate API key to open Stripe's self-service billing portal directly (cancel subscription, switch plans, update payment method, or download VAT invoices). Lost your key? Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> from your billing email address.
+      </p>
+      <div id="portalMsg" class="alert-box alert-error" style="display:none;"></div>
+      <form id="billingPortalForm" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+        <input id="portalApiKey" type="text" class="masked-key" name="chargegate-portal-key"
+               placeholder="cg_live_..." autocomplete="off" autocapitalize="off" autocorrect="off"
+               spellcheck="false" data-form-type="other" data-1p-ignore data-lpignore="true" data-bwignore
+               style="flex:1 1 240px;padding:9px 12px;border:1px solid var(--border-strong);border-radius:8px;font-size:0.9rem;">
+        <button type="submit" id="portalSubmitBtn" class="btn btn-dark">Open Stripe Billing Portal →</button>
+      </form>
+    </div>
   </div>
 </section>
 {% endblock %}

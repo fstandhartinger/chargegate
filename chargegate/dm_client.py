@@ -1,7 +1,8 @@
-"""Live Decision Models (reax-1.5 EU-TEE) typed-decision adapter.
+"""Live Decision Models (reax-1.5 EU-tier) typed-decision adapter.
 
-Never fabricates AI probabilities when the API key is absent or the upstream returns 503.
-Zero-retention: request bodies and images are held only in memory for the single HTTP call.
+Never fabricates AI probabilities when the API key is absent or upstream returns 503.
+Reports exact upstream headers (model, tier, execution_region, request_id, latency_ms) without synthetic flags.
+Zero-retention: request bodies and images are held only in volatile memory for the single HTTP call.
 """
 
 from __future__ import annotations
@@ -18,7 +19,11 @@ from chargegate.config import Settings
 from chargegate.engine import REASON_SPECS, DisputeInput, RuleAssessment
 
 
-def validate_pod_image_data_url(data_url: str, max_bytes: int = 4 * 1024 * 1024, max_pixels: int = 2_000_000) -> tuple[bool, str]:
+def validate_pod_image_data_url(
+    data_url: str,
+    max_bytes: int = 4 * 1024 * 1024,
+    max_pixels: int = 2_000_000,
+) -> tuple[bool, str]:
     """Validate optional Proof-of-Delivery image data URL against reax-1.5 multimodal limits."""
     if not data_url.startswith("data:image/"):
         return False, "POD image must be a PNG, JPEG, or WebP data URL."
@@ -57,6 +62,7 @@ def build_reax_payload(
     spec = REASON_SPECS[inp.reason_code]
     state: dict[str, Any] = {
         "platform": inp.platform,
+        "card_network": inp.card_network,
         "reason_code": inp.reason_code,
         "card_network_codes": spec.visa_mc_codes,
         "rubric": spec.rubric_guidance,
@@ -70,9 +76,10 @@ def build_reax_payload(
             "tracking_delivered": inp.tracking_delivered,
             "address_match": inp.address_match,
             "policy_disclosed": inp.policy_disclosed,
+            "pod_or_signature_attached": inp.pod_or_signature_attached or bool(pod_image_data_url),
             "visa_ce3_qualified": rules.ce3_qualified,
             "ce3_prior_tx_count": inp.ce3_prior_tx_count,
-            "ce3_matching_elements": inp.ce3_matching_elements,
+            "ce3_matched_elements": rules.ce3_matched_names,
             "pod_photo_attached": bool(pod_image_data_url),
         },
         "support_communication": inp.support_chat.strip()[:4500] or "(none provided)",
@@ -134,11 +141,11 @@ async def evaluate_with_reax(
     rules: RuleAssessment,
     pod_image_data_url: str | None = None,
 ) -> dict[str, Any]:
-    """Call live Decision Models EU-TEE API (reax-1.5). Never fakes a response."""
+    """Call live Decision Models EU-tier API (reax-1.5). Never fakes a response."""
     if not settings.dm_api_key:
         return {
             "status": "unconfigured",
-            "error": "EU-TEE Decision Models API key is not configured on this server.",
+            "error": "Decision Models EU API key is not configured on this server.",
         }
 
     path, payload = build_reax_payload(inp, rules, settings.dm_model, pod_image_data_url)
@@ -156,7 +163,7 @@ async def evaluate_with_reax(
     except httpx.TimeoutException:
         return {
             "status": "error",
-            "error": "EU-TEE inference timed out. Please retry in a few seconds.",
+            "error": "EU inference timed out. Please retry in a few seconds.",
         }
     except httpx.HTTPError as exc:
         return {
@@ -173,11 +180,10 @@ async def evaluate_with_reax(
             latency_ms = elapsed_ms
         return {
             "status": "ok",
-            "model": data.get("model") or settings.dm_model,
-            "model_version": data.get("model_version"),
-            "tier": data.get("tier") or resp.headers.get("S1-Region") or "eu",
+            "model": data.get("model"),
+            "model_version": data.get("model_version") or resp.headers.get("S1-Model-Version"),
+            "tier": data.get("tier") or resp.headers.get("S1-Region"),
             "execution_region": resp.headers.get("S1-Execution-Region"),
-            "tee": "reax-1.5" in (data.get("model") or settings.dm_model) or "tee" in (data.get("model") or settings.dm_model),
             "request_id": data.get("id") or resp.headers.get("S1-Request-Id"),
             "latency_ms": latency_ms,
             "answers": data.get("answers") or {},
@@ -188,7 +194,7 @@ async def evaluate_with_reax(
         return {
             "status": "capacity_limit",
             "http_status": 503,
-            "error": "Attested EU-TEE capacity is momentarily busy (HTTP 503, unbilled). Retry shortly.",
+            "error": "EU-TEE capacity is momentarily busy (HTTP 503, unbilled). Retry shortly.",
         }
     if resp.status_code == 429:
         return {

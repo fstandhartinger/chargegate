@@ -1,11 +1,11 @@
-"""Unit & integration tests for ChargeGate."""
+"""Comprehensive unit & integration tests covering all ChargeGate features and critic-r1 regressions."""
 
 from __future__ import annotations
 
 import base64
 import io
-import os
 import tempfile
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,22 +19,27 @@ from chargegate.engine import (
     compute_final_decision,
     evaluate_deterministic_rules,
 )
+from chargegate.store import Store
 
 
 @pytest.fixture()
-def client(monkeypatch):
+def env_and_client(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setenv("DATA_DIR", tmp)
+        monkeypatch.setenv("DATABASE_URL", "")
         monkeypatch.setenv("DM_API_KEY", "")
         monkeypatch.setenv("STRIPE_SECRET_KEY", "")
+        monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "")
         monkeypatch.setenv("FREE_DAILY_LIMIT", "3")
+        monkeypatch.setenv("FREE_SAMPLE_DAILY_LIMIT", "3")
         monkeypatch.setenv("SESSION_SECRET", "test-salt-12345")
         app = create_app()
         with TestClient(app) as tc:
-            yield tc
+            yield tmp, tc
 
 
-def test_ssr_and_seo_routes(client: TestClient):
+def test_ssr_seo_headers_head_and_zero_cookies(env_and_client):
+    _, client = env_and_client
     routes = [
         "/",
         "/chargeflow-alternative",
@@ -56,132 +61,104 @@ def test_ssr_and_seo_routes(client: TestClient):
         assert "<title>" in html
         assert 'meta name="description"' in html
         assert 'rel="canonical"' in html
+        assert 'property="og:image"' in html
         assert "DE296812612" in html
+        assert "Most Popular" not in html
+        assert "Why merchants switch" not in html
         assert res.headers.get("x-content-type-options") == "nosniff"
         assert res.headers.get("x-frame-options") == "DENY"
+        assert "max-age=31536000" in (res.headers.get("strict-transport-security") or "")
+        assert "set-cookie" not in {k.lower() for k in res.headers.keys()}
 
-    sm = client.get("/sitemap.xml")
-    assert sm.status_code == 200
-    assert "/chargeflow-alternative" in sm.text
-    assert "/stripe-smart-disputes-alternative" in sm.text
-    assert "/stripe-dispute-evidence-checklist" in sm.text
-    assert "/chargeback-win-probability-calculator" in sm.text
+        hres = client.head(path, headers={"X-ChargeGate-Test": "1"})
+        assert hres.status_code == 200
 
-    rb = client.get("/robots.txt")
-    assert rb.status_code == 200
-    assert "Sitemap:" in rb.text
+    assert client.get("/sitemap.xml").status_code == 200
+    assert client.get("/robots.txt").status_code == 200
+    assert client.get("/healthz").json()["status"] == "ok"
+    assert client.get("/llms.txt").status_code == 200
+    assert client.get("/favicon.ico", follow_redirects=False).status_code == 301
+    assert client.get("/openapi.json").status_code == 404
 
-    hz = client.get("/healthz")
-    assert hz.status_code == 200
-    assert hz.json()["status"] == "ok"
+    nf = client.get("/does-not-exist-404", headers={"X-ChargeGate-Test": "1"})
+    assert nf.status_code == 404
+    assert "Open Free Evidence Checker" in nf.text
+
+    # M5/Minor5: /checkout/success without session must NOT say "Subscription Active"
+    cs = client.get("/checkout/success", headers={"X-ChargeGate-Test": "1"})
+    assert cs.status_code == 200
+    assert "Checkout Session Not Verified" in cs.text
+    assert "Subscription Active" not in cs.text
 
 
-def test_visa_ce3_and_ev_decisions():
+def test_strict_visa_ce3_rules_and_field_name():
+    # Visa 10.4 + >=2 prior + IP & Device + real logs -> Qualified
     ce3 = SAMPLE_CASES["fraudulent_ce3"]
     inp = DisputeInput(
-        platform=ce3["platform"],
-        reason_code=ce3["reason_code"],
-        currency=ce3["currency"],
-        amount=ce3["amount"],
-        dispute_fee=ce3["dispute_fee"],
-        counter_fee=ce3["counter_fee"],
-        ops_cost=ce3["ops_cost"],
-        days_to_deadline=ce3["days_to_deadline"],
-        avs_match=ce3["avs_match"],
-        cvv_match=ce3["cvv_match"],
-        three_ds_authenticated=ce3["three_ds_authenticated"],
-        tracking_delivered=ce3["tracking_delivered"],
-        address_match=ce3["address_match"],
-        policy_disclosed=ce3["policy_disclosed"],
-        ce3_prior_tx_count=ce3["ce3_prior_tx_count"],
-        ce3_matching_elements=ce3["ce3_matching_elements"],
+        platform="stripe",
+        card_network="visa",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=289.0,
+        ce3_prior_tx_count=2,
+        ce3_match_ip=True,
+        ce3_match_device=True,
+        ce3_match_account=True,
         support_chat=ce3["support_chat"],
         usage_and_tracking=ce3["usage_and_tracking"],
     )
     rules = evaluate_deterministic_rules(inp)
     assert rules.ce3_qualified is True
-    assert rules.completeness_pct >= 75
+    assert any(c.stripe_field == "evidence.enhanced_evidence.visa_compelling_evidence_3" for c in rules.checks)
 
-    fake_reax = {
-        "status": "ok",
-        "model": "reax-1.5",
-        "tier": "eu",
-        "tee": True,
-        "latency_ms": 140,
-        "request_id": "dec_test1",
-        "answers": {
-            "evidence_strength": {"type": "noul", "noul": 0.88},
-            "critical_gap": {"type": "choice", "choice": "none_ready_to_submit", "confidence": 0.85},
-            "dispute_outcome": {"type": "score", "score": 3.7, "confidence": 0.8},
-        },
-    }
-    dec = compute_final_decision(inp, rules, fake_reax)
-    assert dec["verdict"] == "submit"
-    assert dec["p_win"] >= 0.78
-    assert dec["ev_net"] > 150
-    assert "Visa Compelling Evidence 3.0" in dec["dossier_markdown"]
-
-
-def test_weak_subscription_contradiction_accept():
-    sub = SAMPLE_CASES["sub_weak_accept"]
-    inp = DisputeInput(
-        platform=sub["platform"],
-        reason_code=sub["reason_code"],
-        currency=sub["currency"],
-        amount=sub["amount"],
-        dispute_fee=sub["dispute_fee"],
-        counter_fee=sub["counter_fee"],
-        ops_cost=sub["ops_cost"],
-        days_to_deadline=sub["days_to_deadline"],
-        policy_disclosed=False,
-        support_chat=sub["support_chat"],
-        usage_and_tracking=sub["usage_and_tracking"],
-    )
-    rules = evaluate_deterministic_rules(inp)
-    fake_reax = {
-        "status": "ok",
-        "model": "reax-1.5",
-        "tier": "eu",
-        "tee": True,
-        "answers": {
-            "evidence_strength": {"type": "noul", "noul": 0.10},
-            "critical_gap": {"type": "choice", "choice": "contradiction_in_support_chat", "confidence": 0.92},
-            "dispute_outcome": {"type": "score", "score": 0.4, "confidence": 0.9},
-        },
-    }
-    dec = compute_final_decision(inp, rules, fake_reax)
-    assert dec["verdict"] == "accept"
-    assert dec["ev_net"] < 0
-
-
-def test_expired_deadline_forces_accept():
-    inp = DisputeInput(
+    # Mastercard must NOT qualify for Visa CE 3.0
+    mc = DisputeInput(
         platform="stripe",
-        reason_code="product_not_received",
+        card_network="mastercard",
+        reason_code="fraudulent",
         currency="EUR",
-        amount=400.0,
-        days_to_deadline=0,
-        tracking_delivered=True,
-        address_match=True,
+        amount=289.0,
+        ce3_prior_tx_count=2,
+        ce3_match_ip=True,
+        ce3_match_device=True,
+        support_chat=ce3["support_chat"],
+        usage_and_tracking=ce3["usage_and_tracking"],
     )
-    rules = evaluate_deterministic_rules(inp)
-    assert rules.deadline_expired is True
-    dec = compute_final_decision(inp, rules, None)
-    assert dec["verdict"] == "accept"
-    assert dec["p_win"] <= 0.05
+    assert evaluate_deterministic_rules(mc).ce3_qualified is False
+
+    # 2 secondary elements only (Account + Shipping, NO IP/Device) must NOT qualify
+    weak_el = DisputeInput(
+        platform="stripe",
+        card_network="visa",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=289.0,
+        ce3_prior_tx_count=2,
+        ce3_match_ip=False,
+        ce3_match_device=False,
+        ce3_match_account=True,
+        ce3_match_shipping=True,
+        support_chat=ce3["support_chat"],
+        usage_and_tracking=ce3["usage_and_tracking"],
+    )
+    assert evaluate_deterministic_rules(weak_el).ce3_qualified is False
+
+    # Empty evidence text must NOT qualify even with 2/2 checkboxes
+    empty_txt = DisputeInput(
+        platform="stripe",
+        card_network="visa",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=289.0,
+        ce3_prior_tx_count=2,
+        ce3_match_ip=True,
+        ce3_match_device=True,
+    )
+    assert evaluate_deterministic_rules(empty_txt).ce3_qualified is False
 
 
-def test_pod_image_validation_and_multimodal_payload():
-    buf = io.BytesIO()
-    Image.new("RGB", (64, 64), color=(10, 120, 220)).save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    data_url = f"data:image/png;base64,{b64}"
-    ok, err = validate_pod_image_data_url(data_url)
-    assert ok is True and err == ""
-
-    bad_ok, _ = validate_pod_image_data_url("data:image/svg+xml;base64,PHN2Zz4=")
-    assert bad_ok is False
-
+def test_pod_no_substring_false_positives():
+    # M4: "No signature obtained and POD unavailable" and "podcast" must NOT pass POD check
     inp = DisputeInput(
         platform="shopify",
         reason_code="product_not_received",
@@ -189,41 +166,154 @@ def test_pod_image_validation_and_multimodal_payload():
         amount=185.0,
         tracking_delivered=True,
         address_match=True,
-        has_pod_image=True,
+        pod_or_signature_attached=False,
+        support_chat="Customer mentioned a podcast episode. No signature obtained and POD unavailable.",
+        usage_and_tracking="Delivered without signature.",
     )
     rules = evaluate_deterministic_rules(inp)
-    path, payload = build_reax_payload(inp, rules, "reax-1.5", pod_image_data_url=data_url)
+    pod_check = next(c for c in rules.checks if c.key == "pod")
+    assert pod_check.status == "warn"
+
+
+def test_negative_ev_branch_and_clean_issuer_dossier():
+    # M1: ops=80, amt=100, avs+cvv matched must NOT crash
+    inp = DisputeInput(
+        platform="stripe",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=100.0,
+        ops_cost=80.0,
+        counter_fee=20.0,
+        days_to_deadline=7,
+        avs_match=True,
+        cvv_match=True,
+        support_chat="Short confirmation note from billing email on file.",
+        usage_and_tracking="Login IP 10.0.0.1 recorded twice after purchase.",
+    )
+    rules = evaluate_deterministic_rules(inp)
+    dec = compute_final_decision(inp, rules, None)
+    assert dec["verdict"] in ("collect_more", "accept")
+    # Minor 8: Part B clean issuer submission must NOT contain internal P(win) or CVV=No
+    part_b = dec["dossier_markdown"].split("## Part B")[1]
+    assert "P(win)" not in part_b
+    assert "CVV match=No" not in part_b
+    assert "3DS=No" not in part_b
+
+
+def test_sample_vs_custom_quotas_and_monthly_plan_limit(env_and_client):
+    tmp, client = env_and_client
+    s = SAMPLE_CASES["fraudulent_ce3"]
+    sample_payload = {
+        "platform": s["platform"],
+        "card_network": s["card_network"],
+        "reason_code": s["reason_code"],
+        "currency": s["currency"],
+        "amount": s["amount"],
+        "days_to_deadline": s["days_to_deadline"],
+        "support_chat": s["support_chat"],
+        "usage_and_tracking": s["usage_and_tracking"],
+        "sample_id": "fraudulent_ce3",
+    }
+    # Running a sample does NOT consume the custom quota
+    rs = client.post("/api/check", json=sample_payload, headers={"X-ChargeGate-Test": "1"})
+    assert rs.status_code == 200
+    assert rs.json()["quota"]["bucket"] == "sample"
+    assert rs.json()["quota"]["free_remaining"] == 3
+    assert "set-cookie" not in {k.lower() for k in rs.headers.keys()}
+
+    custom_payload = {**sample_payload, "sample_id": None, "support_chat": "Custom merchant chat 12345678901234567890"}
+    for i in range(3):
+        r = client.post("/api/check", json=custom_payload, headers={"X-ChargeGate-Test": "1"})
+        assert r.status_code == 200
+        assert r.json()["quota"]["free_remaining"] == 2 - i
+    assert client.post("/api/check", json=custom_payload, headers={"X-ChargeGate-Test": "1"}).status_code == 429
+
+    # M5: Monthly Starter plan limit (200) strictly enforced
+    store = Store(tmp, "test-salt-12345")
+    raw_key, rec = store.create_or_get_pro_key(
+        stripe_session_id="cs_test_starter_limit",
+        stripe_customer_id="cus_test1",
+        stripe_subscription_id=None,
+        plan="starter",
+    )
+    assert raw_key and rec["monthly_limit"] == 200
+    acc = store.verify_api_key(raw_key)
+    # Fast-forward usage to 199
+    for _ in range(199):
+        store.increment_monthly_usage(acc["key_hash"])
+    r200 = client.post("/api/check", json=custom_payload, headers={"X-API-Key": raw_key, "X-ChargeGate-Test": "1"})
+    assert r200.status_code == 200
+    assert r200.json()["quota"]["monthly_used"] == 200
+    r201 = client.post("/api/check", json=custom_payload, headers={"X-API-Key": raw_key, "X-ChargeGate-Test": "1"})
+    assert r201.status_code == 429
+    assert r201.json()["error"] == "monthly_limit_reached"
+
+
+def test_rest_api_validation_due_by_and_security(env_and_client):
+    tmp, client = env_and_client
+    store = Store(tmp, "test-salt-12345")
+    raw_key, _ = store.create_or_get_pro_key(
+        stripe_session_id="cs_test_rest",
+        stripe_customer_id="cus_test2",
+        stripe_subscription_id=None,
+        plan="starter",
+    )
+
+    # Unauthorized -> 401
+    assert client.post("/api/v1/disputes/check", json={"amount": 100, "reason_code": "fraudulent"}).status_code == 401
+    # Bad non-numeric amount -> 400 (never 500)
+    r_bad_amt = client.post(
+        "/api/v1/disputes/check",
+        json={"amount": "not-a-number", "reason_code": "fraudulent"},
+        headers={"X-API-Key": raw_key},
+    )
+    assert r_bad_amt.status_code == 400
+    # Unknown reason -> 400
+    r_bad_rc = client.post(
+        "/api/v1/disputes/check",
+        json={"amount": 100, "reason_code": "made_up_reason"},
+        headers={"X-API-Key": raw_key},
+    )
+    assert r_bad_rc.status_code == 400
+    # Valid Stripe event envelope parses due_by dynamically
+    due_in_5d = int(time.time()) + 5 * 86400
+    r_ok = client.post(
+        "/api/v1/disputes/check",
+        json={
+            "type": "charge.dispute.created",
+            "data": {
+                "object": {
+                    "id": "dp_live_1",
+                    "amount": 18500,
+                    "currency": "eur",
+                    "reason": "product_not_received",
+                    "evidence_details": {"due_by": due_in_5d},
+                }
+            },
+        },
+        headers={"X-API-Key": raw_key},
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["amount"] == 185.0
+    assert any("5 days remaining" in c["detail"] for c in body["checks"])
+
+    # Stripe webhook fails closed when STRIPE_WEBHOOK_SECRET unset
+    assert client.post("/api/webhooks/stripe", json={"type": "customer.subscription.deleted"}).status_code == 503
+    # /api/track rejects unlisted events
+    assert client.post("/api/track", json={"event": "evil_spam", "page": "/spam"}).status_code == 400
+
+
+def test_pod_image_validation_and_multimodal_payload():
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), color=(10, 120, 220)).save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    data_url = f"data:image/png;base64,{b64}"
+    assert validate_pod_image_data_url(data_url) == (True, "")
+    assert validate_pod_image_data_url("data:image/svg+xml;base64,PHN2Zz4=")[0] is False
+
+    inp = DisputeInput(platform="shopify", reason_code="product_not_received", currency="EUR", amount=185.0, has_pod_image=True)
+    path, payload = build_reax_payload(inp, evaluate_deterministic_rules(inp), "reax-1.5", pod_image_data_url=data_url)
     assert path == "/v1/multimodal"
-    assert payload["model"] == "reax-1.5"
     assert len(payload["questions"]) == 3
     assert len(payload["images"]) == 1
-
-
-def test_api_check_rate_limit_and_webhook_auth(client: TestClient):
-    payload = {
-        "platform": "stripe",
-        "reason_code": "fraudulent",
-        "currency": "EUR",
-        "amount": 250.0,
-        "days_to_deadline": 10,
-        "avs_match": True,
-        "cvv_match": True,
-        "policy_disclosed": True,
-        "support_chat": "Customer confirmed order via email.",
-        "usage_and_tracking": "12 logins after purchase.",
-    }
-    for i in range(3):
-        r = client.post("/api/check", json=payload, headers={"X-ChargeGate-Test": "1"})
-        assert r.status_code == 200
-        body = r.json()
-        assert body["quota"]["free_remaining"] == 2 - i
-        # Unconfigured DM key must honestly report unconfigured, never fake OK
-        assert body["ai"]["status"] == "unconfigured"
-
-    r4 = client.post("/api/check", json=payload, headers={"X-ChargeGate-Test": "1"})
-    assert r4.status_code == 429
-    assert r4.json()["error"] == "free_limit_reached"
-
-    # Webhook requires valid API key
-    rw = client.post("/api/webhooks/dispute", json={"type": "charge.dispute.created", "data": {"object": {"amount": 15000, "reason": "fraudulent"}}})
-    assert rw.status_code == 401

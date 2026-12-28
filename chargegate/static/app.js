@@ -1,7 +1,6 @@
 (function () {
   "use strict";
 
-  // Mobile nav toggle
   const navToggle = document.getElementById("navToggle");
   const navLinks = document.getElementById("navLinks");
   if (navToggle && navLinks) {
@@ -50,7 +49,44 @@
     });
   });
 
-  // Savings Calculator (homepage & SEO alternative pages)
+  // Self-service Stripe Billing Portal trigger (/pricing & /checkout/success)
+  const portalForm = document.getElementById("billingPortalForm");
+  if (portalForm) {
+    portalForm.addEventListener("submit", async function (ev) {
+      ev.preventDefault();
+      const keyInput = document.getElementById("portalApiKey");
+      const msgEl = document.getElementById("portalMsg");
+      const submitBtn = document.getElementById("portalSubmitBtn");
+      const key = (keyInput && keyInput.value || "").trim();
+      if (!key) {
+        if (msgEl) { msgEl.style.display = "block"; msgEl.textContent = "Please paste your ChargeGate API key (cg_live_...)."; }
+        return;
+      }
+      if (msgEl) msgEl.style.display = "none";
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Opening Stripe Billing Portal…"; }
+      try {
+        const res = await fetch("/api/billing-portal", {
+          method: "POST",
+          headers: { "X-API-Key": key },
+        });
+        const data = await res.json();
+        if (res.ok && data.portal_url) {
+          window.location.href = data.portal_url;
+          return;
+        }
+        if (msgEl) {
+          msgEl.style.display = "block";
+          msgEl.textContent = data.detail || "Could not open billing portal. Verify your API key.";
+        }
+      } catch (_) {
+        if (msgEl) { msgEl.style.display = "block"; msgEl.textContent = "Network error opening Stripe Billing Portal."; }
+      } finally {
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Open Stripe Billing Portal →"; }
+      }
+    });
+  }
+
+  // Savings Calculator (homepage & SEO alternative pages — honest at low AND high volume!)
   const calcDisputes = document.getElementById("calcDisputes");
   const calcAmount = document.getElementById("calcAmount");
   const calcWinRate = document.getElementById("calcWinRate");
@@ -68,8 +104,8 @@
     const stripeFee = Math.round(recovered * 0.30);
     const dispFee = Math.round(won * Math.min(250, amt * 0.20));
 
-    const saveCf = Math.max(0, cfFee - cgFee);
-    const saveStripe = Math.max(0, stripeFee - cgFee);
+    const saveCf = cfFee - cgFee;
+    const saveStripe = stripeFee - cgFee;
 
     const setText = function (id, val) {
       const el = document.getElementById(id);
@@ -77,7 +113,7 @@
     };
     setText("calcDisputesVal", n + " disputes/mo");
     setText("calcAmountVal", "€" + amt);
-    setText("calcWinRateVal", Math.round(winRate * 100) + "% (" + Math.round(won) + " won/mo)");
+    setText("calcWinRateVal", Math.round(winRate * 100) + "% (" + won.toFixed(1).replace(/\.0$/, "") + " won/mo)");
     setText("calcCgMo", "€" + cgFee + "/mo");
     setText("calcCgYr", "€" + (cgFee * 12).toLocaleString("en-US") + "/yr");
     setText("calcCfMo", "€" + cfFee.toLocaleString("en-US") + "/mo");
@@ -86,9 +122,22 @@
     setText("calcStripeYr", "€" + (stripeFee * 12).toLocaleString("en-US") + "/yr");
     setText("calcDispMo", "€" + dispFee.toLocaleString("en-US") + "/mo");
     setText("calcDispYr", "€" + (dispFee * 12).toLocaleString("en-US") + "/yr");
-    setText("calcSaveCfMo", "€" + saveCf.toLocaleString("en-US") + "/mo");
-    setText("calcSaveCfYr", "€" + (saveCf * 12).toLocaleString("en-US") + "/year");
-    setText("calcSaveStripeMo", "€" + saveStripe.toLocaleString("en-US") + "/mo");
+
+    const summaryBox = document.getElementById("calcSummaryBox");
+    if (summaryBox) {
+      if (saveCf > 0) {
+        summaryBox.className = "alert-box alert-ok";
+        summaryBox.innerHTML =
+          "<strong>Estimated ongoing savings vs. 25% fee:</strong> €" + saveCf.toLocaleString("en-US") + "/mo " +
+          "(<strong>€" + (saveCf * 12).toLocaleString("en-US") + "/year</strong>, after any $10k introductory allowance).<br>" +
+          '<span style="font-size:0.82rem;">vs. Stripe Smart Disputes (30%): <strong>€' + Math.max(0, saveStripe).toLocaleString("en-US") + "/mo</strong> difference before Smart Disputes' countered-fee waiver.</span>";
+      } else {
+        summaryBox.className = "alert-box alert-warn";
+        summaryBox.innerHTML =
+          "<strong>At this low volume, a percentage tool costs less</strong> (~€" + cfFee + "/mo at 25% vs. €" + cgFee + "/mo flat). " +
+          "ChargeGate's €59/mo flat rate pays off once monthly won dispute value exceeds ~€236 (vs. 25%) or ~€197 (vs. 30%).";
+      }
+    }
   }
 
   if (calcDisputes && calcAmount && calcWinRate) {
@@ -126,7 +175,7 @@
         outRec.textContent = "Borderline EV — Collect missing high-impact proof before committing";
         outRec.className = "alert-box alert-warn";
       } else {
-        outRec.textContent = "Negative EV — Accept loss unless you can raise P(win) above " + (breakeven * 100).toFixed(1) + "%";
+        outRec.textContent = "Negative EV — Accept loss unless evidence raises win readiness above " + (breakeven * 100).toFixed(1) + "%";
         outRec.className = "alert-box alert-error";
       }
     }
@@ -146,30 +195,43 @@
   const samples = samplesEl ? JSON.parse(samplesEl.textContent || "{}") : {};
   let podImageDataUrl = null;
   let lastDossierMd = "";
+  let activeSampleId = null;
 
   const reasonSelect = document.getElementById("reason_code");
+  const cardNetworkSelect = document.getElementById("card_network");
+  const currencySelect = document.getElementById("currency");
   const ce3Box = document.getElementById("ce3Box");
+
   function syncCe3Visibility() {
     if (!ce3Box || !reasonSelect) return;
-    ce3Box.style.display = reasonSelect.value === "fraudulent" ? "block" : "none";
+    const isFraud = reasonSelect.value === "fraudulent";
+    const isVisa = !cardNetworkSelect || cardNetworkSelect.value === "visa";
+    ce3Box.style.display = isFraud && isVisa ? "block" : "none";
   }
-  if (reasonSelect) {
-    reasonSelect.addEventListener("change", syncCe3Visibility);
-    syncCe3Visibility();
+  if (reasonSelect) reasonSelect.addEventListener("change", syncCe3Visibility);
+  if (cardNetworkSelect) cardNetworkSelect.addEventListener("change", syncCe3Visibility);
+
+  // Update regional Stripe default fees when currency changes (EU €20/€20, US $15/$15, UK £15/£15)
+  if (currencySelect) {
+    currencySelect.addEventListener("change", function () {
+      const df = document.getElementById("dispute_fee");
+      const cf = document.getElementById("counter_fee");
+      const def = currencySelect.value === "EUR" ? 20 : 15;
+      if (df) df.value = def;
+      if (cf) cf.value = def;
+    });
   }
+
+  // Clear activeSampleId if user edits any form input so custom runs use custom quota cleanly
+  form.addEventListener("input", function () { activeSampleId = null; });
 
   function loadSample(key) {
     const s = samples[key];
     if (!s) return;
-    const setVal = function (id, val) {
-      const el = document.getElementById(id);
-      if (el) el.value = val;
-    };
-    const setChk = function (id, val) {
-      const el = document.getElementById(id);
-      if (el) el.checked = Boolean(val);
-    };
+    const setVal = function (id, val) { const el = document.getElementById(id); if (el) el.value = val; };
+    const setChk = function (id, val) { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
     setVal("platform", s.platform);
+    setVal("card_network", s.card_network || "visa");
     setVal("reason_code", s.reason_code);
     setVal("currency", s.currency);
     setVal("amount", s.amount);
@@ -183,10 +245,15 @@
     setChk("tracking_delivered", s.tracking_delivered);
     setChk("address_match", s.address_match);
     setChk("policy_disclosed", s.policy_disclosed);
+    setChk("pod_or_signature_attached", s.pod_or_signature_attached);
     setVal("ce3_prior_tx_count", s.ce3_prior_tx_count);
-    setVal("ce3_matching_elements", s.ce3_matching_elements);
+    setChk("ce3_match_ip", s.ce3_match_ip);
+    setChk("ce3_match_device", s.ce3_match_device);
+    setChk("ce3_match_account", s.ce3_match_account);
+    setChk("ce3_match_shipping", s.ce3_match_shipping);
     setVal("support_chat", s.support_chat);
     setVal("usage_and_tracking", s.usage_and_tracking);
+    activeSampleId = key;
     syncCe3Visibility();
 
     document.querySelectorAll(".sample-chip").forEach(function (c) {
@@ -201,9 +268,10 @@
     });
   });
 
-  // Pre-populate first realistic sample on page load so 1 click runs immediately
   if (samples.fraudulent_ce3) {
     loadSample("fraudulent_ce3");
+  } else {
+    syncCe3Visibility();
   }
 
   // Optional POD image upload
@@ -215,7 +283,7 @@
       const file = podInput.files && podInput.files[0];
       if (!file) {
         podImageDataUrl = null;
-        if (podStatus) podStatus.textContent = "Optional: PNG/JPEG/WebP POD photo (<=4 MB, EU-TEE multimodal)";
+        if (podStatus) podStatus.textContent = "Optional: PNG/JPEG/WebP POD photo (<=4 MB, EU multimodal)";
         return;
       }
       if (file.size > 4 * 1024 * 1024) {
@@ -226,7 +294,8 @@
       const reader = new FileReader();
       reader.onload = function () {
         podImageDataUrl = String(reader.result || "");
-        if (podStatus) podStatus.textContent = "Attached: " + file.name + " (" + Math.round(file.size / 1024) + " KB · EU-TEE zero-retention)";
+        activeSampleId = null;
+        if (podStatus) podStatus.textContent = "Attached: " + file.name + " (" + Math.round(file.size / 1024) + " KB · zero retention)";
         if (podClear) podClear.style.display = "inline-flex";
       };
       reader.readAsDataURL(file);
@@ -236,7 +305,7 @@
     podClear.addEventListener("click", function () {
       podImageDataUrl = null;
       if (podInput) podInput.value = "";
-      if (podStatus) podStatus.textContent = "Optional: PNG/JPEG/WebP POD photo (<=4 MB, EU-TEE multimodal)";
+      if (podStatus) podStatus.textContent = "Optional: PNG/JPEG/WebP POD photo (<=4 MB, EU multimodal)";
       podClear.style.display = "none";
     });
   }
@@ -247,6 +316,14 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function scrollResultIntoView(el) {
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (window.innerWidth <= 960 || rect.top < 40 || rect.top > window.innerHeight - 160) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   }
 
   function renderResult(data) {
@@ -260,13 +337,11 @@
 
     const cur = data.currency === "USD" ? "$" : data.currency === "GBP" ? "£" : "€";
 
-    // Verdict banner
     const banner = document.getElementById("resVerdictBanner");
     banner.className = "verdict-banner " + (data.verdict || "neutral");
     document.getElementById("resVerdictTag").textContent = data.verdict_label;
     document.getElementById("resVerdictReason").textContent = data.verdict_reason;
 
-    // KPIs
     document.getElementById("resPwin").textContent = data.p_win_pct + "%";
     document.getElementById("resBreakeven").textContent = "Break-even: " + data.breakeven_p_pct + "%";
     document.getElementById("resEvNet").textContent = (data.ev_net >= 0 ? "+" : "-") + cur + Math.abs(data.ev_net).toFixed(2);
@@ -274,30 +349,28 @@
     document.getElementById("resComplete").textContent = data.completeness_pct + "%";
     document.getElementById("resCe3").textContent = data.ce3_qualified ? "Visa CE 3.0 Qualified" : data.reason_spec.visa_mc_codes;
 
-    // Fee comparison strip
     const fc = data.fee_comparison;
     document.getElementById("resFeeStrip").innerHTML =
       "<strong>If won (" + cur + Number(data.amount).toFixed(0) + "):</strong> " +
-      "You pay <strong>€0 commission</strong> on ChargeGate (€59/mo flat) vs. <strong>" +
-      cur + Number(fc.chargeflow_25pct).toFixed(2) + "</strong> with Chargeflow (25%) or <strong>" +
-      cur + Number(fc.stripe_smart_disputes_30pct).toFixed(2) + "</strong> with Stripe Smart Disputes (30%).";
+      "€0 success fee on ChargeGate (€59/mo flat) vs. <strong>" +
+      cur + Number(fc.chargeflow_25pct).toFixed(2) + "</strong> at 25% (Chargeflow, after $10k allowance) or <strong>" +
+      cur + Number(fc.stripe_smart_disputes_30pct).toFixed(2) + "</strong> at 30% (Stripe Smart Disputes, counter fee waived).";
 
-    // AI metadata
     const ai = data.ai || {};
     const aiMeta = document.getElementById("resAiMeta");
     if (ai.status === "ok") {
       aiMeta.innerHTML =
-        "<span><strong>Model:</strong> " + escapeHtml(ai.model) + (ai.multimodal ? " (Multimodal POD)" : " (Text)") + "</span>" +
-        "<span><strong>Region:</strong> " + escapeHtml((ai.tier || "eu").toUpperCase()) + (ai.tee ? " Attested TEE" : "") + "</span>" +
+        "<span><strong>Model:</strong> " + escapeHtml(ai.model || "reax-1.5") + (ai.multimodal ? " (POD Multimodal)" : " (Text)") + "</span>" +
+        (ai.tier ? "<span><strong>Tier:</strong> " + escapeHtml(String(ai.tier).toUpperCase()) + "</span>" : "") +
+        (ai.execution_region ? "<span><strong>Region:</strong> " + escapeHtml(ai.execution_region) + "</span>" : "") +
         "<span><strong>Latency:</strong> " + escapeHtml(ai.latency_ms) + " ms</span>" +
-        "<span><strong>Noul P(refute):</strong> " + (ai.evidence_strength_noul != null ? Math.round(ai.evidence_strength_noul * 100) + "%" : "n/a") + "</span>" +
-        (ai.critical_gap ? "<span><strong>Top Gap:</strong> " + escapeHtml(ai.critical_gap) + "</span>" : "");
+        "<span><strong>Rubric Score:</strong> " + (ai.evidence_strength_noul != null ? Math.round(ai.evidence_strength_noul * 100) + "%" : "n/a") + "</span>" +
+        (ai.critical_gap_short ? "<span><strong>Top Finding:</strong> " + escapeHtml(ai.critical_gap_short) + "</span>" : "");
     } else {
       aiMeta.innerHTML =
-        "<span><strong>Engine Mode:</strong> Deterministic card-network rules only (EU-TEE AI unavailable: " + escapeHtml(ai.error || ai.status) + ")</span>";
+        "<span><strong>Mode:</strong> Deterministic card-network rules only (AI scorer unavailable: " + escapeHtml(ai.error || ai.status) + ")</span>";
     }
 
-    // Checklist
     const listEl = document.getElementById("resChecklist");
     listEl.innerHTML = (data.checks || []).map(function (c) {
       return (
@@ -309,52 +382,90 @@
       );
     }).join("");
 
-    // Action items
     const actionsEl = document.getElementById("resActions");
     actionsEl.innerHTML = (data.action_items || []).map(function (a) {
       return "<li>" + escapeHtml(a) + "</li>";
     }).join("");
 
-    // Dossier
     lastDossierMd = data.dossier_markdown || "";
     const dossierEl = document.getElementById("resDossier");
     if (dossierEl) dossierEl.value = lastDossierMd;
 
-    // Quota update
-    if (data.quota && data.quota.tier === "free") {
-      const qPill = document.getElementById("quotaPill");
-      if (qPill) {
-        qPill.textContent = "Free checks left today: " + data.quota.free_remaining + " / " + data.quota.free_limit;
+    // Populate clean print-only PDF view (M11 fix)
+    const printView = document.getElementById("printDossierView");
+    if (printView) {
+      printView.innerHTML =
+        '<h1 style="margin:0 0 6px;font-size:18pt;">ChargeGate Dispute Evidence Dossier</h1>' +
+        '<p style="margin:0 0 12px;color:#475569;font-size:10pt;">Generated at chargegate.app.mintapis.com · Zero-retention merchant decision support</p>' +
+        "<pre>" + escapeHtml(lastDossierMd) + "</pre>";
+      document.body.classList.add("has-print-dossier");
+    }
+
+    const qPill = document.getElementById("quotaPill");
+    if (qPill && data.quota) {
+      if (data.quota.tier === "free") {
+        qPill.textContent = "Custom free checks left today: " + data.quota.free_remaining + " / " + data.quota.free_limit;
+      } else if (data.quota.monthly_limit != null) {
+        qPill.textContent = "Plan usage: " + data.quota.monthly_used + " / " + data.quota.monthly_limit + " this month";
       }
     }
+
+    scrollResultIntoView(document.getElementById("resultPanel"));
   }
 
-  form.addEventListener("submit", async function (ev) {
-    ev.preventDefault();
-    const submitBtn = document.getElementById("runCheckBtn");
+  function numOrDefault(id, fallback) {
+    const el = document.getElementById(id);
+    if (!el || el.value === "") return fallback;
+    return Number(el.value);
+  }
+
+  function showFormError(title, msg, showUpgrade) {
+    const errEl = document.getElementById("resultError");
+    if (!errEl) return;
+    errEl.style.display = "block";
+    errEl.innerHTML =
+      "<strong>" + escapeHtml(title) + ":</strong> " + escapeHtml(msg) +
+      (showUpgrade ? ' <a href="/pricing" style="font-weight:700;text-decoration:underline;">View €59/mo Flatrate →</a>' : "");
+    scrollResultIntoView(document.getElementById("resultPanel"));
+  }
+
+  async function runEvidenceCheck(ev) {
+    if (ev) ev.preventDefault();
     const errEl = document.getElementById("resultError");
     if (errEl) errEl.style.display = "none";
 
+    const amountVal = numOrDefault("amount", NaN);
+    if (!Number.isFinite(amountVal) || amountVal <= 0 || amountVal > 250000) {
+      showFormError("Invalid Input", "Dispute amount must be greater than 0 (and at most 250,000).", false);
+      return;
+    }
+
     const payload = {
       platform: document.getElementById("platform").value,
+      card_network: document.getElementById("card_network").value,
       reason_code: document.getElementById("reason_code").value,
       currency: document.getElementById("currency").value,
-      amount: Number(document.getElementById("amount").value),
-      dispute_fee: Number(document.getElementById("dispute_fee").value || 15),
-      counter_fee: Number(document.getElementById("counter_fee").value || 0),
-      ops_cost: Number(document.getElementById("ops_cost").value || 15),
-      days_to_deadline: Number(document.getElementById("days_to_deadline").value || 10),
+      amount: amountVal,
+      dispute_fee: numOrDefault("dispute_fee", 20),
+      counter_fee: numOrDefault("counter_fee", 20),
+      ops_cost: numOrDefault("ops_cost", 15),
+      days_to_deadline: numOrDefault("days_to_deadline", 10),
       avs_match: document.getElementById("avs_match").checked,
       cvv_match: document.getElementById("cvv_match").checked,
       three_ds_authenticated: document.getElementById("three_ds_authenticated").checked,
       tracking_delivered: document.getElementById("tracking_delivered").checked,
       address_match: document.getElementById("address_match").checked,
       policy_disclosed: document.getElementById("policy_disclosed").checked,
-      ce3_prior_tx_count: Number(document.getElementById("ce3_prior_tx_count").value || 0),
-      ce3_matching_elements: Number(document.getElementById("ce3_matching_elements").value || 0),
+      pod_or_signature_attached: document.getElementById("pod_or_signature_attached").checked,
+      ce3_prior_tx_count: numOrDefault("ce3_prior_tx_count", 0),
+      ce3_match_ip: document.getElementById("ce3_match_ip").checked,
+      ce3_match_device: document.getElementById("ce3_match_device").checked,
+      ce3_match_account: document.getElementById("ce3_match_account").checked,
+      ce3_match_shipping: document.getElementById("ce3_match_shipping").checked,
       support_chat: document.getElementById("support_chat").value,
       usage_and_tracking: document.getElementById("usage_and_tracking").value,
       pod_image_data_url: podImageDataUrl,
+      sample_id: activeSampleId,
     };
 
     const headers = { "Content-Type": "application/json" };
@@ -363,9 +474,10 @@
       headers["X-API-Key"] = apiKeyInput.value.trim();
     }
 
-    submitBtn.disabled = true;
-    const origText = submitBtn.textContent;
-    submitBtn.textContent = "Evaluating in EU-TEE (reax-1.5)…";
+    const buttons = [document.getElementById("runCheckBtnTop"), document.getElementById("runCheckBtn")].filter(Boolean);
+    const origTexts = buttons.map(function (b) { return b.textContent; });
+    buttons.forEach(function (b) { b.disabled = true; b.textContent = "Evaluating in EU…"; });
+
     try {
       const res = await fetch("/api/check", {
         method: "POST",
@@ -374,26 +486,34 @@
       });
       const data = await res.json();
       if (!res.ok) {
-        if (errEl) {
-          errEl.style.display = "block";
-          errEl.innerHTML =
-            "<strong>" + (res.status === 429 ? "Daily Free Limit Reached" : "Check Error") + ":</strong> " +
-            escapeHtml(data.message || data.detail || "Unable to complete check.") +
-            (res.status === 429 ? ' <a href="/pricing" style="font-weight:700;text-decoration:underline;">Unlock unlimited checks (€59/mo flat) →</a>' : "");
+        let errText = "Unable to complete check.";
+        if (typeof data.message === "string" && data.message) {
+          errText = data.message;
+        } else if (typeof data.detail === "string" && data.detail) {
+          errText = data.detail;
+        } else if (Array.isArray(data.detail) && data.detail.length > 0) {
+          errText = data.detail.map(function (item) {
+            const loc = Array.isArray(item.loc) ? item.loc[item.loc.length - 1] : "";
+            const label = loc ? String(loc).replace(/_/g, " ") + ": " : "";
+            return label + (item.msg || "invalid value");
+          }).join("; ");
         }
+        showFormError(res.status === 429 ? "Quota Limit Reached" : "Check Error", errText, res.status === 429);
         return;
       }
       renderResult(data);
     } catch (_) {
-      if (errEl) {
-        errEl.style.display = "block";
-        errEl.textContent = "Network error contacting ChargeGate API. Please retry.";
-      }
+      showFormError("Network Error", "Could not reach ChargeGate API. Please retry.", false);
     } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = origText;
+      buttons.forEach(function (b, i) { b.disabled = false; b.textContent = origTexts[i]; });
     }
-  });
+  }
+
+  form.addEventListener("submit", runEvidenceCheck);
+  const topBtn = document.getElementById("runCheckBtnTop");
+  if (topBtn) {
+    topBtn.addEventListener("click", runEvidenceCheck);
+  }
 
   // Dossier copy / download / print
   const copyBtn = document.getElementById("copyDossierBtn");
@@ -428,6 +548,7 @@
   const printBtn = document.getElementById("printDossierBtn");
   if (printBtn) {
     printBtn.addEventListener("click", function () {
+      if (!lastDossierMd) return;
       track("dossier_exported", "print_pdf");
       window.print();
     });

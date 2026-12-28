@@ -3,11 +3,11 @@
 <section class="hero-band">
   <div class="container">
     <div class="eyebrow">Free Expected Value (EV) Tool · No Login</div>
-    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;max-width:860px;">
-      Chargeback Win Probability &amp; Expected Value (EV) Calculator
+    <h1 style="margin:0 0 10px;font-size:clamp(1.65rem,3vw,2.4rem);letter-spacing:-0.03em;max-width:860px;">
+      Chargeback Win Readiness &amp; Expected Value (EV) Calculator
     </h1>
     <p class="hero-sub">
-      Should you fight this dispute or accept the loss? Compute your exact break-even win probability and incremental Expected Value after countered-dispute fees and team ops time.
+      Should you fight this dispute or accept the loss? Compute your exact break-even win odds and incremental Expected Value after countered-dispute fees (EU Stripe €20 / US $15) and internal ops time.
     </p>
   </div>
 </section>
@@ -23,12 +23,12 @@
             <input id="evAmt" type="number" min="1" max="100000" value="185">
           </div>
           <div class="field">
-            <label for="evPwin">Estimated Win Probability P(win) %</label>
+            <label for="evPwin">Estimated Win Odds %</label>
             <input id="evPwin" type="number" min="0" max="100" value="62">
           </div>
           <div class="field">
-            <label for="evCounter">Extra Countered-Dispute Fee (€ if lost)</label>
-            <input id="evCounter" type="number" min="0" max="200" value="15">
+            <label for="evCounter">Countered-Dispute Fee (€ if lost, EU €20)</label>
+            <input id="evCounter" type="number" min="0" max="200" value="20">
           </div>
           <div class="field">
             <label for="evOps">Internal Ops Time Cost (€)</label>
@@ -39,12 +39,12 @@
         <div class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px;">
           <div class="kpi-box">
             <div class="kpi-label">Incremental Net EV</div>
-            <div id="evOutNet" class="kpi-val">+€94.00</div>
+            <div id="evOutNet" class="kpi-val">+€92.10</div>
             <div class="kpi-sub">Expected return of fighting</div>
           </div>
           <div class="kpi-box">
-            <div class="kpi-label">Break-Even P(win)</div>
-            <div id="evOutBreakeven" class="kpi-val">15.0%</div>
+            <div class="kpi-label">Break-Even Win Odds</div>
+            <div id="evOutBreakeven" class="kpi-val">17.1%</div>
             <div class="kpi-sub">Minimum win odds to break even</div>
           </div>
         </div>
@@ -54,17 +54,17 @@
 
       <div class="card">
         <h2 style="margin:0 0 10px;font-size:1.15rem;">The Incremental Chargeback EV Formula</h2>
-        <p style="margin:0 0 10px;color:var(--ink-2);font-size:0.92rem;">
-          When a Stripe or Shopify dispute opens, the base <strong>dispute-received fee</strong> (typically €15 / $15) is already incurred whether you fight or accept. Therefore, the decision to submit evidence depends only on incremental cash flow:
+        <p style="margin:0 0 10px;color:var(--ink-2);font-size:0.91rem;">
+          When a Stripe or Shopify dispute opens, the base <strong>dispute-received fee</strong> (e.g., €20 in EU/DE/AT or $15 in the US) is already incurred whether you fight or accept. Therefore, the decision to submit evidence depends only on incremental cash flow:
         </p>
-        <div style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;font-family:var(--mono);font-size:0.82rem;margin-bottom:12px;">
+        <div style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;font-family:var(--mono);font-size:0.81rem;margin-bottom:12px;overflow-x:auto;">
           EV(submit) = P(win) × Amount − (1 − P(win)) × CounterFee − OpsCost<br>
           Break-Even P(win) = (CounterFee + OpsCost) / (Amount + CounterFee)
         </div>
         <p style="margin:0 0 14px;color:var(--ink-2);font-size:0.9rem;">
-          The hard part is estimating an honest, <strong>calibrated P(win)</strong> instead of guessing. ChargeGate computes P(win) from deterministic card-network rules + EU-TEE <span class="mono-code">reax-1.5</span> evaluation of your actual support transcript, logs, and POD photo.
+          Instead of guessing your win readiness, run your support transcript, usage logs, and optional POD photo through ChargeGate's deterministic rules + EU-tier <span class="mono-code">reax-1.5</span> rubric scorer.
         </p>
-        <a href="/#checker" class="btn btn-primary btn-block">Estimate Calibrated P(win) on Your Real Case (Free) →</a>
+        <a href="/#checker" class="btn btn-primary btn-block">Estimate Win Readiness on Your Real Case (Free) →</a>
       </div>
     </div>
   </div>
@@ -72,41 +72,55 @@
 
 <section class="section section-alt">
   <div class="container prose">
-    <h2>Worked Decision Examples</h2>
-    <table class="compare-table">
-      <thead>
-        <tr>
-          <th>Scenario</th>
-          <th class="num">Amount</th>
-          <th class="num">P(win)</th>
-          <th class="num">Net EV</th>
-          <th>Recommended Gate</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>SaaS Annual Plan · Fraudulent with Visa CE 3.0 + Login Logs</td>
-          <td class="num">€289</td>
-          <td class="num">82%</td>
-          <td class="num">+€221.98</td>
-          <td><strong>SUBMIT NOW</strong></td>
-        </tr>
-        <tr>
-          <td>DTC Physical Order · PNR with Tracking but Missing POD Photo</td>
-          <td class="num">€185</td>
-          <td class="num">44%</td>
-          <td class="num">+€58.00</td>
-          <td><strong>COLLECT POD FIRST</strong></td>
-        </tr>
-        <tr>
-          <td>Monthly Subscription · Unhonored Cancel Email in Support Chat</td>
-          <td class="num">€29</td>
-          <td class="num">12%</td>
-          <td class="num">-€29.72</td>
-          <td><strong>ACCEPT LOSS</strong></td>
-        </tr>
-      </tbody>
-    </table>
+    <h2>Illustrative EV Scenarios (EU €20 Counter Fee · €15–€20 Ops Cost)</h2>
+    <div class="table-wrap">
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th>Illustrative Scenario</th>
+            <th class="num">Amount</th>
+            <th class="num">Est. Readiness</th>
+            <th class="num">Net EV</th>
+            <th>Recommended Gate</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>SaaS Annual Plan · Visa 10.4 with CE 3.0 + Login Logs</td>
+            <td class="num">€289</td>
+            <td class="num">85%</td>
+            <td class="num">+€227.65</td>
+            <td><strong>SUBMIT NOW</strong></td>
+          </tr>
+          <tr>
+            <td>DTC Physical Order · PNR with Tracking but Missing POD</td>
+            <td class="num">€185</td>
+            <td class="num">35%</td>
+            <td class="num">+€36.75</td>
+            <td><strong>COLLECT POD FIRST</strong></td>
+          </tr>
+          <tr>
+            <td>Monthly Subscription · Unhonored Cancel Email in Chat</td>
+            <td class="num">€29</td>
+            <td class="num">20%</td>
+            <td class="num">-€30.20</td>
+            <td><strong>ACCEPT LOSS</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Frequently Asked Questions</h2>
+    <div class="faq-list">
+      <details class="faq-item" open>
+        <summary>How do you calculate Expected Value (EV) for fighting a chargeback?</summary>
+        <p>Since the initial dispute-received fee is already incurred once a dispute opens, incremental EV = P(win) × Dispute Amount − (1 − P(win)) × Countered Fee − Internal Ops Cost. Fight when EV is positive and evidence gaps are closed.</p>
+      </details>
+      <details class="faq-item">
+        <summary>When should a merchant accept a chargeback instead of fighting it?</summary>
+        <p>Accept the loss when estimated win readiness is below your break-even threshold — for example on low-ticket disputes where ops time and countered fees exceed expected recovery, or when support logs confirm an unhonored cancellation.</p>
+      </details>
+    </div>
   </div>
 </section>
 {% endblock %}

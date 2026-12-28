@@ -1,4 +1,4 @@
-"""Live Stripe Checkout, session verification, billing portal, and webhook verification."""
+"""Live Stripe Checkout, session & subscription verification, billing portal, and webhook verification."""
 
 from __future__ import annotations
 
@@ -19,21 +19,23 @@ PLANS: dict[str, dict[str, Any]] = {
         "id": "starter",
         "name": "ChargeGate Starter",
         "price_eur": 59,
+        "monthly_limit": 200,
         "limit_label": "Up to 200 dispute pre-checks / month",
-        "submit_message": "EUR 59/month net plus applicable VAT. 0% success fee, up to 200 dispute pre-checks/month, EU-TEE reax-1.5 + webhook API. Cancel anytime in the billing portal.",
+        "submit_message": "EUR 59/month net plus applicable VAT. 0% success fee, up to 200 dispute pre-checks/month, EU-tier reax-1.5 + REST API. Cancel anytime in the Stripe Billing Portal on chargegate.app.mintapis.com/pricing.",
     },
     "agency": {
         "id": "agency",
         "name": "ChargeGate Agency / Multi-Store",
         "price_eur": 149,
+        "monthly_limit": 1000,
         "limit_label": "Up to 1,000 dispute pre-checks / month · Multi-store",
-        "submit_message": "EUR 149/month net plus applicable VAT. 0% success fee, up to 1,000 dispute pre-checks/month across unlimited Stripe & Shopify stores. Cancel anytime in the billing portal.",
+        "submit_message": "EUR 149/month net plus applicable VAT. 0% success fee, up to 1,000 dispute pre-checks/month across multiple Stripe & Shopify stores. Cancel anytime in the Stripe Billing Portal on chargegate.app.mintapis.com/pricing.",
     },
 }
 
 
 async def create_checkout_session(settings: Settings, plan_id: str) -> dict[str, Any]:
-    """Create a real Stripe Subscription Checkout Session."""
+    """Create a real Stripe Subscription Checkout Session in EUR."""
     if plan_id not in PLANS:
         raise ValueError("Unknown plan.")
     if not settings.stripe_secret_key:
@@ -45,6 +47,7 @@ async def create_checkout_session(settings: Settings, plan_id: str) -> dict[str,
     plan = PLANS[plan_id]
     form_data: dict[str, Any] = {
         "mode": "subscription",
+        "currency": "eur",
         "line_items[0][price]": price_id,
         "line_items[0][quantity]": "1",
         "allow_promotion_codes": "true",
@@ -89,6 +92,22 @@ async def retrieve_checkout_session(settings: Settings, session_id: str) -> dict
     if resp.status_code >= 400:
         raise RuntimeError("Could not verify Stripe Checkout Session.")
     return resp.json()
+
+
+async def retrieve_subscription(settings: Settings, subscription_id: str) -> dict[str, Any] | None:
+    if not settings.stripe_secret_key or not subscription_id:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{STRIPE_API}/subscriptions/{subscription_id}",
+                auth=(settings.stripe_secret_key, ""),
+            )
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        return None
+    return None
 
 
 async def create_billing_portal_session(settings: Settings, customer_id: str) -> dict[str, Any]:

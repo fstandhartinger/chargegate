@@ -2,26 +2,29 @@
 {% block content %}
 <section class="hero-band">
   <div class="container">
-    <div class="eyebrow">Stripe Webhooks · Shopify Payments · REST API</div>
-    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;">
-      Connect Stripe &amp; Shopify Disputes to ChargeGate
+    <div class="eyebrow">Backend REST API · Stripe &amp; Shopify Workflows · Zapier / Make / n8n</div>
+    <h1 style="margin:0 0 10px;font-size:clamp(1.65rem,3vw,2.4rem);letter-spacing:-0.03em;">
+      Integrate ChargeGate into Your Stripe &amp; Shopify Backend
     </h1>
     <p class="hero-sub">
-      Pre-score every incoming <span class="mono-code">charge.dispute.created</span> event automatically and route the calibrated EV verdict (<span class="mono-code">submit</span> / <span class="mono-code">collect_more</span> / <span class="mono-code">accept</span>) to your payment ops workflow for human final approval.
+      Call ChargeGate's authenticated REST API from your own Stripe <span class="mono-code">charge.dispute.created</span> webhook handler, Shopify automation, Zapier, Make, or n8n workflow to get instant EV routing (<span class="mono-code">submit</span> / <span class="mono-code">collect_more</span> / <span class="mono-code">accept</span>) and a clean issuer dossier before human submission.
     </p>
   </div>
 </section>
 
 <section class="section">
   <div class="container prose">
-    <h2>1. Instant Webhook Endpoint (Stripe &amp; Shopify JSON)</h2>
-    <p>Subscribe on Starter (€59/mo) or Agency (€149/mo) to receive your <span class="mono-code">cg_live_...</span> API key immediately on checkout completion, then POST dispute payloads to:</p>
-    <pre style="background:#0f172a;color:#e2e8f0;padding:16px;border-radius:10px;overflow-x:auto;font-size:0.82rem;"><code>curl -X POST {{ base_url }}/api/webhooks/dispute \
+    <h2>1. Backend REST Endpoint (<span class="mono-code">POST /api/v1/disputes/check</span>)</h2>
+    <p>
+      Because Stripe and Shopify webhook deliveries do not support custom <span class="mono-code">X-API-Key</span> headers or read JSON verdict responses back, you call ChargeGate from your own backend webhook listener (or automation tool like n8n/Zapier/Make), then post the returned verdict and missing-field checklist straight to Slack, email, or your internal ops queue.
+    </p>
+    <pre style="background:#0f172a;color:#e2e8f0;padding:16px;border-radius:10px;overflow-x:auto;font-size:0.81rem;"><code>curl -X POST {{ base_url }}/api/v1/disputes/check \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cg_live_YOUR_KEY" \
   -d '{
     "id": "dp_12345",
     "platform": "stripe",
+    "card_network": "visa",
     "reason_code": "fraudulent",
     "amount": 289.00,
     "currency": "EUR",
@@ -29,18 +32,21 @@
     "avs_match": true,
     "cvv_match": true,
     "policy_disclosed": true,
+    "ce3_prior_tx_count": 2,
+    "ce3_match_ip": true,
+    "ce3_match_device": true,
     "support_chat": "Customer confirmed annual upgrade via billing email.",
     "usage_and_tracking": "42 logins from matching IP 195.201.44.18 after purchase."
   }'</code></pre>
 
-    <h2>2. Native Stripe <span class="mono-code">charge.dispute.created</span> Envelope Support</h2>
+    <h2>2. Forwarding Stripe Event Objects Directly from Your Server</h2>
     <p>
-      The endpoint natively recognizes standard Stripe webhook envelopes (<span class="mono-code">type: "charge.dispute.created"</span> with minor-unit amounts) and maps Stripe's <span class="mono-code">reason</span> and <span class="mono-code">evidence</span> fields directly into deterministic card-network checks + EU-TEE <span class="mono-code">reax-1.5</span> scoring.
+      If your backend receives a Stripe <span class="mono-code">charge.dispute.created</span> webhook, you can verify Stripe's signature on your server and forward the Stripe JSON object directly to <span class="mono-code">POST /api/v1/disputes/check</span> (or legacy alias <span class="mono-code">/api/webhooks/dispute</span>) with your <span class="mono-code">X-API-Key</span> header. ChargeGate automatically converts Stripe's minor-unit integer <span class="mono-code">amount</span> and parses <span class="mono-code">evidence_details.due_by</span> into remaining submission days.
     </p>
 
     <h2>3. Human-in-the-Loop Submission Safeguard</h2>
     <p>
-      ChargeGate returns <span class="mono-code">verdict</span>, <span class="mono-code">p_win</span>, <span class="mono-code">ev_net</span>, <span class="mono-code">checks</span>, and <span class="mono-code">dossier_markdown</span> with <span class="mono-code">human_review_required: true</span>. It never auto-submits incomplete packets without your operator review.
+      ChargeGate returns <span class="mono-code">verdict</span>, <span class="mono-code">p_win_pct</span>, <span class="mono-code">ev_net</span>, <span class="mono-code">checks</span>, <span class="mono-code">monthly_used</span>/<span class="mono-code">monthly_limit</span>, and <span class="mono-code">dossier_markdown</span> with <span class="mono-code">human_review_required: true</span>. Your team reviews and submits in Stripe Dashboard or Shopify Admin.
     </p>
 
     <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">

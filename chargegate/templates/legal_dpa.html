@@ -6,26 +6,26 @@
     <p><em>Last updated: 28 December 2026</em></p>
 
     <p>
-      For all paid ChargeGate subscriptions (Starter &amp; Agency), productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG acts as Processor under Art. 28 GDPR to the extent you submit personal data (such as customer support messages or delivery addresses) for transient in-memory dispute pre-checking.
+      For all business users of ChargeGate (both the free B2B pre-check tier and paid Starter/Agency subscriptions), productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG acts as Processor under Art. 28 GDPR to the extent you submit personal data (such as customer support messages or delivery addresses) for transient in-memory dispute pre-checking.
     </p>
 
     <h2>1. Processing Architecture &amp; Zero Retention</h2>
     <ul>
-      <li><strong>Nature &amp; Purpose:</strong> Transient automated analysis of merchant-supplied chargeback evidence packages to compute completeness checklists and win-probability estimates.</li>
-      <li><strong>Duration &amp; Deletion:</strong> Zero retention — dispute content and POD images are discarded from memory immediately upon HTTP response completion and are never logged or archived.</li>
-      <li><strong>Location:</strong> Application hosting in the EU (Hetzner, Germany/Finland) and inference exclusively in the EU tier on attested EU-TEE hardware via Decision Models (<span class="mono-code">reax-1.5</span>).</li>
+      <li><strong>Nature &amp; Purpose:</strong> Transient automated analysis of merchant-supplied chargeback evidence packages to compute completeness checklists, Expected Value math, and clean issuer submission text.</li>
+      <li><strong>Duration &amp; Deletion:</strong> Zero retention — dispute content and POD images are discarded from volatile memory immediately upon HTTP response completion and are never logged, stored in databases, or used for training.</li>
+      <li><strong>Location:</strong> Application hosting in the EU (Hetzner, Germany/Finland) and inference exclusively in the EU tier via Decision Models (<span class="mono-code">reax-1.5</span>, EU-TEE model).</li>
     </ul>
 
     <h2>2. Authorized Sub-Processors</h2>
     <ul>
-      <li><strong>Hetzner Online GmbH (Germany / EU):</strong> Application hosting infrastructure (ISO/IEC 27001).</li>
-      <li><strong>Decision Models (productivity-boost.com Betriebs UG &amp; Co. KG, EU-tier attested TEE operators):</strong> Transient <span class="mono-code">reax-1.5</span> inference; zero prompt/content logging; full EU sub-processor list published at <a href="https://decisionmodels.io/legal/dpa" rel="noopener noreferrer" target="_blank">decisionmodels.io/legal/dpa</a>.</li>
-      <li><strong>Stripe Payments Europe, Ltd. (Ireland / EU):</strong> Subscription invoicing and tax collection (billing metadata only; never receives dispute evidence content).</li>
+      <li><strong>Hetzner Online GmbH (Germany / Finland, EU):</strong> Application and billing-metadata database hosting infrastructure (ISO/IEC 27001).</li>
+      <li><strong>Decision Models (productivity-boost.com Betriebs UG &amp; Co. KG, EU-tier TEE operators):</strong> Transient <span class="mono-code">reax-1.5</span> inference; zero prompt/content logging; full EU sub-processor list published at <a href="https://decisionmodels.io/legal/dpa" rel="noopener noreferrer" target="_blank">decisionmodels.io/legal/dpa</a>.</li>
+      <li><strong>Stripe Payments Europe, Ltd. (Ireland / EU):</strong> Paid subscription invoicing and tax collection (billing metadata only; never receives dispute evidence content submitted to ChargeGate).</li>
     </ul>
 
     <h2>3. Counter-Signed PDF DPA</h2>
     <p>
-      This DPA is incorporated into every paid subscription upon checkout. Need a countersigned PDF copy for your compliance file? Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> with your company name and Stripe subscription email.
+      This DPA applies automatically to business use of ChargeGate. Need a countersigned PDF copy for your compliance file? Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> with your company name and billing email address.
     </p>
   </div>
 </section>

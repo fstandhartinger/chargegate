@@ -1,9 +1,10 @@
-"""FastAPI web application for ChargeGate (SSR + API + Stripe Checkout + SEO)."""
+"""FastAPI web application for ChargeGate (SSR + REST API + Stripe Checkout + SEO)."""
 
 from __future__ import annotations
 
 import json
-import secrets
+import math
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -19,6 +20,7 @@ from chargegate.billing import (
     create_billing_portal_session,
     create_checkout_session,
     retrieve_checkout_session,
+    retrieve_subscription,
     verify_stripe_webhook_signature,
 )
 from chargegate.config import get_settings
@@ -26,6 +28,7 @@ from chargegate.dm_client import evaluate_with_reax, validate_pod_image_data_url
 from chargegate.engine import (
     REASON_SPECS,
     SAMPLE_CASES,
+    CardNetwork,
     DisputeInput,
     Platform,
     ReasonCode,
@@ -38,15 +41,34 @@ BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 BOT_TOKENS = ("bot", "crawler", "spider", "headless", "playwright", "puppeteer", "curl", "python-httpx", "wget")
+ALLOWED_TRACK_EVENTS = {"page_view", "example_loaded", "check_run", "dossier_exported", "checkout_started"}
+ALLOWED_TRACK_PAGES = {
+    "/",
+    "/chargeflow-alternative",
+    "/stripe-smart-disputes-alternative",
+    "/stripe-dispute-evidence-checklist",
+    "/chargeback-win-probability-calculator",
+    "/pricing",
+    "/integrations",
+    "fraudulent_ce3",
+    "pnr_missing_pod",
+    "sub_weak_accept",
+    "copy_md",
+    "download_md",
+    "print_pdf",
+    "starter",
+    "agency",
+}
 
 
 class CheckRequest(BaseModel):
     platform: Platform = "stripe"
+    card_network: CardNetwork = "visa"
     reason_code: ReasonCode = "fraudulent"
     currency: Literal["EUR", "USD", "GBP"] = "EUR"
     amount: float = Field(..., gt=0, le=250_000)
-    dispute_fee: float = Field(15.0, ge=0, le=500)
-    counter_fee: float = Field(0.0, ge=0, le=500)
+    dispute_fee: float = Field(20.0, ge=0, le=500)
+    counter_fee: float = Field(20.0, ge=0, le=500)
     ops_cost: float = Field(15.0, ge=0, le=1000)
     days_to_deadline: int = Field(10, ge=0, le=120)
     avs_match: bool = False
@@ -55,11 +77,16 @@ class CheckRequest(BaseModel):
     tracking_delivered: bool = False
     address_match: bool = False
     policy_disclosed: bool = False
+    pod_or_signature_attached: bool = False
     ce3_prior_tx_count: int = Field(0, ge=0, le=50)
-    ce3_matching_elements: int = Field(0, ge=0, le=6)
+    ce3_match_ip: bool = False
+    ce3_match_device: bool = False
+    ce3_match_account: bool = False
+    ce3_match_shipping: bool = False
     support_chat: str = Field("", max_length=6000)
     usage_and_tracking: str = Field("", max_length=6000)
     pod_image_data_url: str | None = None
+    sample_id: str | None = None
 
 
 class CheckoutRequest(BaseModel):
@@ -71,15 +98,28 @@ class TrackRequest(BaseModel):
     page: str = Field("/", max_length=80)
 
 
+def _matches_sample(payload: CheckRequest) -> bool:
+    if not payload.sample_id or payload.sample_id not in SAMPLE_CASES:
+        return False
+    s = SAMPLE_CASES[payload.sample_id]
+    return (
+        payload.reason_code == s["reason_code"]
+        and payload.support_chat.strip() == s["support_chat"].strip()
+        and payload.usage_and_tracking.strip() == s["usage_and_tracking"].strip()
+        and not payload.pod_image_data_url
+    )
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
-    store = Store(settings.data_dir, settings.session_secret)
+    store = Store(settings.data_dir, settings.session_secret, database_url=settings.database_url)
 
     app = FastAPI(
         title="ChargeGate — Chargeback Evidence Gate for Stripe & Shopify",
         version=__version__,
         docs_url=None,
         redoc_url=None,
+        openapi_url=None,
     )
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
@@ -90,6 +130,7 @@ def create_app() -> FastAPI:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "img-src 'self' data: blob:; "
@@ -108,22 +149,39 @@ def create_app() -> FastAPI:
         ua = (request.headers.get("user-agent") or "").lower()
         return any(tok in ua for tok in BOT_TOKENS)
 
-    def _client_key(request: Request) -> tuple[str, str | None]:
-        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        ip = forwarded or (request.client.host if request.client else "unknown")
-        cookie_id = request.cookies.get("cg_anon")
-        new_cookie: str | None = None
-        if not cookie_id or len(cookie_id) < 12:
-            cookie_id = secrets.token_hex(12)
-            new_cookie = cookie_id
-        # Combine IP + anonymous browser token so clearing cookies alone doesn't bypass IP cap
-        return f"ip:{ip}", new_cookie
+    def _client_ip(request: Request) -> str:
+        # Use direct proxy-set remote address (uvicorn --proxy-headers sets request.client.host from trusted proxy)
+        return request.client.host if request.client else "unknown"
 
-    def _base_ctx(request: Request, *, title: str, description: str, path: str, json_ld: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        if not _is_test_or_bot(request):
+    async def _verify_active_pro_key(raw_key: str) -> dict[str, Any] | None:
+        acc = store.verify_api_key(raw_key)
+        if not acc:
+            return None
+        # Live Stripe subscription freshness check (every 5 minutes) so cancellations revoke access automatically
+        sub_id = acc.get("stripe_subscription_id")
+        now = int(time.time())
+        if sub_id and settings.stripe_secret_key and (now - int(acc.get("last_sub_check") or 0)) > 300:
+            sub = await retrieve_subscription(settings, sub_id)
+            if sub is not None:
+                status = str(sub.get("status") or "")
+                still_active = status in {"active", "trialing"}
+                store.update_sub_check(acc["key_hash"], still_active)
+                if not still_active:
+                    return None
+        return acc
+
+    def _base_ctx(
+        request: Request,
+        *,
+        title: str,
+        description: str,
+        path: str,
+        json_ld: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        if request.method == "GET" and not _is_test_or_bot(request):
             store.record_funnel_event("page_view", path)
-        client_key, _ = _client_key(request)
-        used, remaining = store.get_free_quota_status(client_key, settings.free_daily_limit)
+        ip_key = f"custom:{_client_ip(request)}"
+        used, remaining = store.get_free_quota_status(ip_key, settings.free_daily_limit)
         canonical = f"{settings.app_base_url}{path}" if path != "/" else f"{settings.app_base_url}/"
         return {
             "request": request,
@@ -148,18 +206,19 @@ def create_app() -> FastAPI:
 
     # --- Health & SEO technical endpoints ---
 
-    @app.get("/healthz")
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
     async def healthz():
         return {
             "status": "ok",
             "app": settings.app_name,
             "version": __version__,
             "model": settings.dm_model,
+            "storage_backend": store.backend,
             "eu_tee_configured": bool(settings.dm_api_key),
             "stripe_configured": bool(settings.stripe_secret_key and settings.stripe_price_starter),
         }
 
-    @app.get("/robots.txt", response_class=PlainTextResponse)
+    @app.api_route("/robots.txt", methods=["GET", "HEAD"], response_class=PlainTextResponse)
     async def robots_txt():
         return (
             "User-agent: *\n"
@@ -169,7 +228,28 @@ def create_app() -> FastAPI:
             f"Sitemap: {settings.app_base_url}/sitemap.xml\n"
         )
 
-    @app.get("/sitemap.xml")
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon_ico():
+        return RedirectResponse(url="/static/icon.svg", status_code=301)
+
+    @app.api_route("/llms.txt", methods=["GET", "HEAD"], response_class=PlainTextResponse)
+    async def llms_txt():
+        return (
+            "# ChargeGate — Chargeback Evidence Gate for Stripe & Shopify\n\n"
+            f"URL: {settings.app_base_url}/\n"
+            "Pricing: Free (3 custom checks/day + 3 sample runs, no login) | Starter EUR 59/month net flat (0% commission, up to 200 disputes/mo) | Agency EUR 149/month net flat (up to 1,000 disputes/mo).\n"
+            "Engine: Deterministic card-network & Visa CE 3.0 rules + Decision Models reax-1.5 (EU-tier TEE model, zero retention, Jev-compatible typed-decision API).\n\n"
+            "## Key Pages\n"
+            f"- Free Evidence Checker & EV Gate: {settings.app_base_url}/\n"
+            f"- Chargeflow Alternative (25% vs EUR 59/mo): {settings.app_base_url}/chargeflow-alternative\n"
+            f"- Stripe Smart Disputes Alternative (30% vs EUR 59/mo): {settings.app_base_url}/stripe-smart-disputes-alternative\n"
+            f"- Stripe & Shopify Dispute Evidence Checklist: {settings.app_base_url}/stripe-dispute-evidence-checklist\n"
+            f"- Chargeback Win Readiness & EV Calculator: {settings.app_base_url}/chargeback-win-probability-calculator\n"
+            f"- Backend REST API Integration: {settings.app_base_url}/integrations\n"
+            f"- Legal / GDPR DPA: {settings.app_base_url}/dpa\n"
+        )
+
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
     async def sitemap_xml():
         pages = [
             ("/", "1.0", "weekly"),
@@ -196,9 +276,9 @@ def create_app() -> FastAPI:
         )
         return Response(content=xml, media_type="application/xml")
 
-    # --- Main Landing Page (Above-the-Fold Live Tool) ---
+    # --- Main Landing Page ---
 
-    @app.get("/", response_class=HTMLResponse)
+    @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def home(request: Request):
         json_ld = [
             {
@@ -208,28 +288,28 @@ def create_app() -> FastAPI:
                 "applicationCategory": "BusinessApplication",
                 "operatingSystem": "Web",
                 "url": f"{settings.app_base_url}/",
-                "description": "Pre-check Stripe and Shopify dispute evidence with deterministic Visa CE 3.0 & card-network rules plus calibrated EU-TEE win probability (reax-1.5). EUR 59/month flat fee, 0% success commission.",
+                "description": "Pre-check Stripe and Shopify dispute evidence with deterministic Visa CE 3.0 rules plus EU-tier reax-1.5 win-readiness scoring and EV gate. EUR 59/month flat, 0% commission.",
                 "offers": [
                     {
                         "@type": "Offer",
                         "name": "Free Pre-Check",
                         "price": "0",
                         "priceCurrency": "EUR",
-                        "description": "3 free Stripe/Shopify dispute evidence checks per day without signup.",
+                        "description": "3 free custom Stripe/Shopify dispute evidence checks per day without signup.",
                     },
                     {
                         "@type": "Offer",
                         "name": "Starter Flatrate",
                         "price": "59",
                         "priceCurrency": "EUR",
-                        "description": "0% success fee, up to 200 disputes/month, webhook API, EU-TEE zero-retention processing.",
+                        "description": "0% success fee, up to 200 disputes/month, REST API, EU-tier zero-retention processing.",
                     },
                     {
                         "@type": "Offer",
                         "name": "Agency / Multi-Store",
                         "price": "149",
                         "priceCurrency": "EUR",
-                        "description": "0% success fee, up to 1,000 disputes/month across unlimited Stripe and Shopify stores.",
+                        "description": "0% success fee, up to 1,000 disputes/month across multiple Stripe and Shopify stores.",
                     },
                 ],
             },
@@ -239,26 +319,26 @@ def create_app() -> FastAPI:
                 "mainEntity": [
                     {
                         "@type": "Question",
-                        "name": "How does ChargeGate differ from Chargeflow or Stripe Smart Disputes?",
+                        "name": "How is ChargeGate different from Chargeflow or Stripe Smart Disputes?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Stripe Smart Disputes charges 30% of won dispute amounts and Chargeflow charges 25% plus $29 per alert (verified public pricing, Dec 2026). ChargeGate charges a flat EUR 59/month with 0% success fee, checks your evidence before submission, flags missing Visa CE 3.0 or reason-code proof, and keeps final submission under your control.",
+                            "text": "Stripe Smart Disputes charges 30% of won dispute amounts (waiving Stripe's countered-dispute fee), and Chargeflow charges 25% after its initial $10,000 fought-free allowance plus optional $29/alert products (verified public pricing, Dec 2026). ChargeGate charges a flat EUR 59/month with 0% success fee, scores external support chats, usage logs, Visa CE 3.0 criteria, and POD photos before submission, and keeps final submission under your control.",
                         },
                     },
                     {
                         "@type": "Question",
-                        "name": "Does ChargeGate store customer support chats or payment evidence?",
+                        "name": "Are customer support chats or POD photos stored?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "No. ChargeGate operates on a zero-retention basis: dispute text, usage logs, and optional Proof-of-Delivery photos are processed in-memory and sent to attested EU-TEE inference (reax-1.5) without storing customer content.",
+                            "text": "No. ChargeGate enforces zero retention: dispute texts, logs, and optional POD photos are processed in volatile memory and evaluated by Decision Models reax-1.5 in the EU tier without storing customer content on disk or in application logs.",
                         },
                     },
                     {
                         "@type": "Question",
-                        "name": "Does ChargeGate automatically submit disputes without my approval?",
+                        "name": "Does ChargeGate auto-submit disputes without human review?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "No. ChargeGate is a merchant decision-support pre-check gate. You review the calibrated win probability, expected net recovery, and exported Stripe/Shopify dossier, then make the final human submission decision.",
+                            "text": "No. ChargeGate is a merchant decision-support pre-check gate. You review the estimated win readiness, Expected Value math, and clean issuer submission text, then submit or accept in Stripe Dashboard or Shopify Admin.",
                         },
                     },
                 ],
@@ -266,8 +346,8 @@ def create_app() -> FastAPI:
         ]
         ctx = _base_ctx(
             request,
-            title="ChargeGate — Stripe & Shopify Chargeback Evidence Checker (0% Commission)",
-            description="Pre-check Stripe & Shopify dispute evidence before submitting. Deterministic Visa CE 3.0 rules + calibrated EU-TEE win probability & EV gate. €59/mo flat vs. 25–30% commission.",
+            title="ChargeGate — Stripe & Shopify Dispute Checker (0% Fee)",
+            description="Pre-check Stripe & Shopify chargeback evidence with Visa CE 3.0 rules, EU-tier reax-1.5 scoring & EV gate. €59/mo flat vs. 25–30% commission.",
             path="/",
             json_ld=json_ld,
         )
@@ -275,7 +355,7 @@ def create_app() -> FastAPI:
 
     # --- 4 Mandatory High-Intent SEO Pages ---
 
-    @app.get("/chargeflow-alternative", response_class=HTMLResponse)
+    @app.api_route("/chargeflow-alternative", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def seo_chargeflow_alt(request: Request):
         json_ld = [
             {
@@ -287,15 +367,15 @@ def create_app() -> FastAPI:
                         "name": "How much does Chargeflow cost compared to ChargeGate?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Chargeflow's published pricing (checked Dec 2026) is 25% of recovered dispute amounts after the initial $10,000 allowance plus $29 per alert. ChargeGate is a flat EUR 59/month with 0% success fee for up to 200 disputes/month. At 20 won EUR 150 disputes/month, 25% commission costs EUR 750/month versus EUR 59/month flat.",
+                            "text": "Chargeflow's published pricing (checked Dec 2026) is 25% of recovered dispute amounts after an initial $10,000 fought-free allowance, with separate Chargeback Alerts at $29/alert. ChargeGate costs a flat EUR 59/month net (0% commission, up to 200 disputes/month).",
                         },
                     },
                     {
                         "@type": "Question",
-                        "name": "Why pre-check disputes instead of blind auto-submission?",
+                        "name": "Why pre-check disputes instead of paying 25% per win?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Auto-submission tools often file incomplete evidence packages before your support team pulls missing carrier POD photos or login logs. ChargeGate scores your package first, tells you the exact missing Stripe/Shopify field, and calculates Expected Value (EV) so you never waste ops time on unwinnable disputes.",
+                            "text": "Once monthly won dispute volume exceeds roughly EUR 236, a 25% commission exceeds EUR 59/month. Pre-checking also shows exact missing Stripe/Shopify fields and Expected Value before you commit ops time.",
                         },
                     },
                 ],
@@ -303,14 +383,14 @@ def create_app() -> FastAPI:
         ]
         ctx = _base_ctx(
             request,
-            title="Chargeflow Alternative (2026): €59/mo Flat Fee vs. 25% Commission | ChargeGate",
-            description="Stop giving away 25% of every won chargeback. Compare ChargeGate (€59/mo flat, 0% commission, EU-TEE zero-retention) vs. Chargeflow (25% + $29/alert) with our live savings calculator.",
+            title="Chargeflow Alternative: €59/mo Flat vs. 25% Fee | ChargeGate",
+            description="Compare ChargeGate (€59/mo flat, 0% commission, EU zero-retention) vs. Chargeflow (25% after $10k allowance + optional $29 alerts) with live math.",
             path="/chargeflow-alternative",
             json_ld=json_ld,
         )
         return TEMPLATES.TemplateResponse(request, "seo_chargeflow.html", ctx)
 
-    @app.get("/stripe-smart-disputes-alternative", response_class=HTMLResponse)
+    @app.api_route("/stripe-smart-disputes-alternative", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def seo_stripe_smart_alt(request: Request):
         json_ld = [
             {
@@ -322,15 +402,15 @@ def create_app() -> FastAPI:
                         "name": "What does Stripe Smart Disputes cost?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "According to Stripe's public documentation (checked Dec 2026), Stripe Smart Disputes charges 30% of the disputed amount on won disputes, in addition to Stripe's standard dispute fee. ChargeGate costs EUR 59/month flat with 0% commission.",
+                            "text": "According to Stripe's public pricing page (checked Dec 2026), Stripe Smart Disputes charges 30% of the disputed amount on won disputes and waives Stripe's countered-dispute fee. ChargeGate costs EUR 59/month flat with 0% commission (standard Stripe dispute fees still apply).",
                         },
                     },
                     {
                         "@type": "Question",
-                        "name": "What evidence does Stripe Smart Disputes miss?",
+                        "name": "Why use ChargeGate alongside Stripe instead of Smart Disputes?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Stripe Smart Disputes can only use data already present in Stripe at generation time. It does not automatically evaluate your external helpdesk chats (Zendesk/Gorgias/Intercom), SaaS login logs, or carrier Proof-of-Delivery photos — which ChargeGate grades before you submit.",
+                            "text": "Stripe Smart Disputes lets merchants review and add evidence, but takes 30% of every win and covers Stripe only. ChargeGate grades external helpdesk chats, SaaS login logs, Visa CE 3.0 criteria, and carrier POD photos for both Stripe and Shopify at EUR 59/month flat.",
                         },
                     },
                 ],
@@ -338,14 +418,14 @@ def create_app() -> FastAPI:
         ]
         ctx = _base_ctx(
             request,
-            title="Stripe Smart Disputes Alternative: €59/mo Flat vs. 30% Fee | ChargeGate",
-            description="Why pay Stripe Smart Disputes 30% of every won dispute? Pre-check external support chats, usage logs, Visa CE 3.0 & POD photos with ChargeGate for €59/mo flat (0% fee).",
+            title="Stripe Smart Disputes Alternative: €59/mo vs. 30% | ChargeGate",
+            description="Compare €59/mo flat pre-checking (0% fee) against Stripe Smart Disputes' 30% win fee. Grade support chats, login logs, Visa CE 3.0 & POD photos.",
             path="/stripe-smart-disputes-alternative",
             json_ld=json_ld,
         )
         return TEMPLATES.TemplateResponse(request, "seo_stripe_smart.html", ctx)
 
-    @app.get("/stripe-dispute-evidence-checklist", response_class=HTMLResponse)
+    @app.api_route("/stripe-dispute-evidence-checklist", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def seo_checklist(request: Request):
         json_ld = [
             {
@@ -357,15 +437,15 @@ def create_app() -> FastAPI:
                         "name": "What qualifies for Visa Compelling Evidence 3.0 (CE 3.0)?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "For Visa 10.4 (fraudulent) disputes, CE 3.0 requires at least 2 prior undisputed transactions with the same card from 120 to 365 days before the disputed charge, sharing at least 2 matching core elements (such as IP address, device ID, account ID, or shipping address — with at least one being IP or device ID).",
+                            "text": "For Visa 10.4 (fraudulent) disputes, CE 3.0 requires at least 2 prior undisputed transactions with the same card from 120 to 365 days before the disputed charge, sharing at least 2 matching core elements including IP address or Device ID, submitted under evidence.enhanced_evidence.visa_compelling_evidence_3.",
                         },
                     },
                     {
                         "@type": "Question",
-                        "name": "Which Stripe API evidence fields matter most for Product Not Received?",
+                        "name": "Which Stripe API fields matter most for Product Not Received?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Issuers prioritize shipping_tracking_number, shipping_carrier, shipping_address matching the order, shipping_documentation (signed POD or photo), and customer_communication showing delivery follow-up.",
+                            "text": "Issuers prioritize evidence.shipping_tracking_number, evidence.shipping_carrier, evidence.shipping_address matching the order, evidence.shipping_documentation (signed POD or photo), and evidence.customer_communication.",
                         },
                     },
                 ],
@@ -373,14 +453,14 @@ def create_app() -> FastAPI:
         ]
         ctx = _base_ctx(
             request,
-            title="Stripe & Shopify Dispute Evidence Checklist by Reason Code (Visa CE 3.0, PNR, Subscription)",
-            description="Complete 2026 Stripe & Shopify chargeback evidence checklist mapped to Visa/Mastercard reason codes, Visa CE 3.0 criteria, and exact Stripe API evidence.* fields.",
+            title="Stripe & Shopify Dispute Evidence Checklist (Visa CE 3.0)",
+            description="Actionable 2026 chargeback evidence checklist mapped to Visa/Mastercard reason codes, Visa CE 3.0 criteria, and exact Stripe API evidence fields.",
             path="/stripe-dispute-evidence-checklist",
             json_ld=json_ld,
         )
         return TEMPLATES.TemplateResponse(request, "seo_checklist.html", ctx)
 
-    @app.get("/chargeback-win-probability-calculator", response_class=HTMLResponse)
+    @app.api_route("/chargeback-win-probability-calculator", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def seo_ev_calculator(request: Request):
         json_ld = [
             {
@@ -392,7 +472,7 @@ def create_app() -> FastAPI:
                         "name": "How do you calculate Expected Value (EV) for fighting a chargeback?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Since the initial Stripe dispute-received fee is already sunk once a dispute arrives, incremental EV = P(win) * Dispute Amount - (1 - P(win)) * Countered Dispute Fee - Internal Ops Cost. Fight when EV is positive and evidence gaps are closed.",
+                            "text": "Since the initial dispute-received fee is already incurred once a dispute opens, incremental EV = P(win) * Dispute Amount - (1 - P(win)) * Countered Fee - Internal Ops Cost. Fight when EV is positive and evidence gaps are closed.",
                         },
                     },
                     {
@@ -400,7 +480,7 @@ def create_app() -> FastAPI:
                         "name": "When should a merchant accept a chargeback instead of fighting it?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Accept the loss when calibrated win probability is below the break-even threshold — for example on low-ticket disputes under EUR 35 where internal ops time and any countered fee exceed expected recovery, or when support logs clearly confirm an unhonored cancellation.",
+                            "text": "Accept the loss when estimated win readiness is below your break-even threshold — for example on low-ticket disputes where ops time and countered fees exceed expected recovery, or when support logs confirm an unhonored cancellation.",
                         },
                     },
                 ],
@@ -408,8 +488,8 @@ def create_app() -> FastAPI:
         ]
         ctx = _base_ctx(
             request,
-            title="Free Chargeback Win Probability & EV Calculator: Should You Fight This Dispute?",
-            description="Calculate break-even win probability and expected net recovery (EV) for any Stripe or Shopify chargeback. Decide objectively between Submit, Collect More Proof, or Accept Loss.",
+            title="Chargeback Win Readiness & EV Calculator | ChargeGate",
+            description="Calculate break-even win odds and expected net recovery (EV) for Stripe or Shopify chargebacks. Decide between Submit, Collect Proof, or Accept.",
             path="/chargeback-win-probability-calculator",
             json_ld=json_ld,
         )
@@ -417,62 +497,62 @@ def create_app() -> FastAPI:
 
     # --- Pricing, Integrations, Legal, Checkout pages ---
 
-    @app.get("/pricing", response_class=HTMLResponse)
+    @app.api_route("/pricing", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def pricing_page(request: Request):
         ctx = _base_ctx(
             request,
-            title="Pricing — €59/mo Flat Fee, 0% Chargeback Commission | ChargeGate",
-            description="Transparent flat-rate chargeback evidence pre-checking for Stripe & Shopify. 3 free checks/day without login, €59/mo Starter (200 disputes/mo), €149/mo Agency (1,000 disputes/mo).",
+            title="Pricing — €59/mo Flat Fee, 0% Commission | ChargeGate",
+            description="Flat-rate chargeback pre-checking for Stripe & Shopify. 3 free custom checks/day, €59/mo Starter (200/mo), €149/mo Agency (1,000/mo).",
             path="/pricing",
         )
         return TEMPLATES.TemplateResponse(request, "pricing.html", ctx)
 
-    @app.get("/integrations", response_class=HTMLResponse)
+    @app.api_route("/integrations", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def integrations_page(request: Request):
         ctx = _base_ctx(
             request,
-            title="Stripe & Shopify Webhook & API Integration | ChargeGate",
-            description="Connect Stripe charge.dispute.created webhooks or Shopify dispute alerts directly to ChargeGate's EU-TEE Evidence Gate API.",
+            title="Backend REST API & Stripe/Shopify Integration | ChargeGate",
+            description="Call ChargeGate's EU-tier Evidence Gate REST API from your backend, Zapier, Make, or n8n workflow whenever a Stripe or Shopify dispute arrives.",
             path="/integrations",
         )
         return TEMPLATES.TemplateResponse(request, "integrations.html", ctx)
 
-    @app.get("/impressum", response_class=HTMLResponse)
+    @app.api_route("/impressum", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def impressum_page(request: Request):
         ctx = _base_ctx(
             request,
             title="Impressum (Imprint) | ChargeGate",
-            description="Legal notice and provider information under § 5 DDG for ChargeGate (productivity-boost.com Betriebs UG (haftungsbeschränkt) & Co. KG, Passau).",
+            description="Legal notice under § 5 DDG for ChargeGate (productivity-boost.com Betriebs UG (haftungsbeschränkt) & Co. KG, Passau, DE296812612).",
             path="/impressum",
         )
         return TEMPLATES.TemplateResponse(request, "legal_impressum.html", ctx)
 
-    @app.get("/privacy", response_class=HTMLResponse)
+    @app.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def privacy_page(request: Request):
         ctx = _base_ctx(
             request,
-            title="Privacy Policy (Datenschutzerklärung) — Zero-Retention EU-TEE | ChargeGate",
-            description="GDPR privacy policy for ChargeGate: zero retention of dispute text or POD images, attested EU-TEE processing via Decision Models reax-1.5, DPA/AVV available.",
+            title="Privacy Policy (Zero-Retention EU) | ChargeGate",
+            description="GDPR privacy policy for ChargeGate: zero cookies, zero retention of dispute text or POD images, EU-tier reax-1.5 processing, Art. 28 DPA.",
             path="/privacy",
         )
         return TEMPLATES.TemplateResponse(request, "legal_privacy.html", ctx)
 
-    @app.get("/terms", response_class=HTMLResponse)
+    @app.api_route("/terms", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def terms_page(request: Request):
         ctx = _base_ctx(
             request,
-            title="Terms of Service (AGB) | ChargeGate",
-            description="B2B Terms of Service for ChargeGate dispute evidence pre-checking software. Human-in-the-loop decision support, monthly flat-rate billing via Stripe.",
+            title="Terms of Service (B2B AGB) | ChargeGate",
+            description="B2B Terms of Service for ChargeGate dispute evidence pre-checking software. Human-in-the-loop decision support, monthly flat-rate Stripe billing.",
             path="/terms",
         )
         return TEMPLATES.TemplateResponse(request, "legal_terms.html", ctx)
 
-    @app.get("/dpa", response_class=HTMLResponse)
+    @app.api_route("/dpa", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def dpa_page(request: Request):
         ctx = _base_ctx(
             request,
             title="Data Processing Agreement (AVV / DPA) | ChargeGate",
-            description="GDPR Art. 28 Data Processing Agreement (AVV) and EU-TEE sub-processor disclosure for ChargeGate.",
+            description="GDPR Art. 28 Data Processing Agreement (AVV) covering free and paid business users of ChargeGate, with EU sub-processor disclosure.",
             path="/dpa",
         )
         return TEMPLATES.TemplateResponse(request, "legal_dpa.html", ctx)
@@ -485,8 +565,11 @@ def create_app() -> FastAPI:
         if session_id and settings.stripe_secret_key:
             try:
                 sess = await retrieve_checkout_session(settings, session_id)
-                if sess.get("payment_status") in {"paid", "no_payment_required"} or sess.get("status") == "complete":
-                    plan = (sess.get("metadata") or {}).get("plan") or "starter"
+                meta = sess.get("metadata") or {}
+                if meta.get("app") != "chargegate":
+                    error_msg = "This Stripe Checkout session does not belong to ChargeGate."
+                elif sess.get("payment_status") in {"paid", "no_payment_required"} or sess.get("status") == "complete":
+                    plan = meta.get("plan") if meta.get("plan") in PLANS else "starter"
                     issued_key, record = store.create_or_get_pro_key(
                         stripe_session_id=session_id,
                         stripe_customer_id=sess.get("customer"),
@@ -494,29 +577,30 @@ def create_app() -> FastAPI:
                         plan=plan,
                     )
                     if not _is_test_or_bot(request):
-                        store.record_funnel_event("checkout_completed", f"/checkout/success/{plan}")
+                        store.record_funnel_event("checkout_completed", plan)
                 else:
                     error_msg = "Payment is still processing. Reload this page in a few seconds."
             except Exception as exc:
                 error_msg = str(exc)
         else:
-            error_msg = "Missing Stripe Checkout session ID."
+            error_msg = "Missing or unverified Stripe Checkout session ID."
 
+        heading = "Subscription Active — Welcome to ChargeGate" if (issued_key or record) and not error_msg else "Checkout Session Not Verified"
         ctx = _base_ctx(
             request,
-            title="Subscription Active | ChargeGate",
-            description="Your ChargeGate flat-rate subscription is active. Copy your API key and connect Stripe or Shopify webhooks.",
+            title=f"{heading} | ChargeGate",
+            description="Verify your ChargeGate subscription status, retrieve your API key, or manage billing in Stripe.",
             path="/checkout/success",
         )
-        ctx.update({"issued_key": issued_key, "record": record, "error_msg": error_msg})
+        ctx.update({"issued_key": issued_key, "record": record, "error_msg": error_msg, "heading": heading})
         return TEMPLATES.TemplateResponse(request, "checkout_success.html", ctx)
 
-    @app.get("/checkout/cancel", response_class=HTMLResponse)
+    @app.api_route("/checkout/cancel", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def checkout_cancel(request: Request):
         ctx = _base_ctx(
             request,
             title="Checkout Canceled | ChargeGate",
-            description="No charge was made. Continue using the free ChargeGate pre-checker or return to pricing anytime.",
+            description="No charge was made. Continue using ChargeGate's free pre-checker or return to pricing anytime.",
             path="/checkout/cancel",
         )
         return TEMPLATES.TemplateResponse(request, "checkout_cancel.html", ctx)
@@ -527,11 +611,14 @@ def create_app() -> FastAPI:
     async def api_check(
         payload: CheckRequest,
         request: Request,
-        response: Response,
         x_api_key: str | None = Header(default=None),
     ):
-        pro_account = store.verify_api_key(x_api_key or "")
-        client_key, new_cookie = _client_key(request)
+        pro_account = await _verify_active_pro_key(x_api_key or "")
+        if x_api_key and not pro_account:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or inactive ChargeGate API key. Verify your subscription in the Stripe Billing Portal.",
+            )
 
         if payload.pod_image_data_url:
             ok_img, img_err = validate_pod_image_data_url(
@@ -542,40 +629,48 @@ def create_app() -> FastAPI:
             if not ok_img:
                 raise HTTPException(status_code=400, detail=img_err)
 
-        quota_info: dict[str, Any]
+        is_sample = _matches_sample(payload)
+        ip = _client_ip(request)
+        bucket_key = f"sample:{ip}" if is_sample else f"custom:{ip}"
+        bucket_limit = settings.free_sample_daily_limit if is_sample else settings.free_daily_limit
+
         if pro_account:
-            quota_info = {
-                "tier": pro_account["plan"],
-                "remaining_free": None,
-                "limit": pro_account["monthly_limit"],
-            }
+            used_month = store.get_monthly_usage(pro_account["key_hash"])
+            if used_month >= int(pro_account["monthly_limit"]):
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "error": "monthly_limit_reached",
+                        "message": (
+                            f"Monthly plan limit reached ({used_month}/{pro_account['monthly_limit']} checks this month). "
+                            "Upgrade to Agency (1,000 checks/month) in the Stripe Billing Portal."
+                        ),
+                        "monthly_used": used_month,
+                        "monthly_limit": pro_account["monthly_limit"],
+                        "upgrade_url": "/pricing",
+                    },
+                )
         else:
-            allowed, used, remaining = store.check_and_consume_free_quota(
-                client_key, settings.free_daily_limit
-            )
-            if not allowed:
+            used_now, remaining_now = store.get_free_quota_status(bucket_key, bucket_limit)
+            if remaining_now <= 0:
+                kind_label = "built-in sample runs" if is_sample else "custom dispute pre-checks"
                 return JSONResponse(
                     status_code=429,
                     content={
                         "error": "free_limit_reached",
                         "message": (
-                            f"You have used all {settings.free_daily_limit} free pre-checks for today. "
-                            "Upgrade to ChargeGate Starter (€59/month flat, 0% commission) for up to 200 disputes/month."
+                            f"You have used all {bucket_limit} free {kind_label} for today. "
+                            "Subscribe to ChargeGate Starter (€59/month flat, 0% commission) for up to 200 checks/month."
                         ),
-                        "free_used": used,
-                        "free_limit": settings.free_daily_limit,
+                        "free_used": used_now,
+                        "free_limit": bucket_limit,
                         "upgrade_url": "/pricing",
                     },
                 )
-            quota_info = {
-                "tier": "free",
-                "free_used": used,
-                "free_remaining": remaining,
-                "free_limit": settings.free_daily_limit,
-            }
 
         inp = DisputeInput(
             platform=payload.platform,
+            card_network=payload.card_network,
             reason_code=payload.reason_code,
             currency=payload.currency,
             amount=payload.amount,
@@ -589,8 +684,12 @@ def create_app() -> FastAPI:
             tracking_delivered=payload.tracking_delivered,
             address_match=payload.address_match,
             policy_disclosed=payload.policy_disclosed,
+            pod_or_signature_attached=payload.pod_or_signature_attached,
             ce3_prior_tx_count=payload.ce3_prior_tx_count,
-            ce3_matching_elements=payload.ce3_matching_elements,
+            ce3_match_ip=payload.ce3_match_ip,
+            ce3_match_device=payload.ce3_match_device,
+            ce3_match_account=payload.ce3_match_account,
+            ce3_match_shipping=payload.ce3_match_shipping,
             support_chat=payload.support_chat,
             usage_and_tracking=payload.usage_and_tracking,
             has_pod_image=bool(payload.pod_image_data_url),
@@ -601,45 +700,65 @@ def create_app() -> FastAPI:
             settings, inp, rules, pod_image_data_url=payload.pod_image_data_url
         )
         decision = compute_final_decision(inp, rules, ai_result)
-        decision["quota"] = quota_info
 
+        # Consume quota only after evaluation completed cleanly (never burn quota on upstream 503/errors)
+        should_charge_quota = ai_result.get("status") in {"ok", "unconfigured"}
+        if pro_account:
+            used_after = store.increment_monthly_usage(pro_account["key_hash"]) if should_charge_quota else store.get_monthly_usage(pro_account["key_hash"])
+            quota_info = {
+                "tier": pro_account["plan"],
+                "monthly_used": used_after,
+                "monthly_limit": pro_account["monthly_limit"],
+                "monthly_remaining": max(0, int(pro_account["monthly_limit"]) - used_after),
+            }
+        else:
+            if should_charge_quota:
+                used_after, rem_after = store.consume_free_quota(bucket_key, bucket_limit)
+            else:
+                used_after, rem_after = store.get_free_quota_status(bucket_key, bucket_limit)
+            custom_used, custom_rem = store.get_free_quota_status(f"custom:{ip}", settings.free_daily_limit)
+            quota_info = {
+                "tier": "free",
+                "bucket": "sample" if is_sample else "custom",
+                "free_used": custom_used,
+                "free_remaining": custom_rem,
+                "free_limit": settings.free_daily_limit,
+                "bucket_used": used_after,
+                "bucket_remaining": rem_after,
+            }
+
+        decision["quota"] = quota_info
         if not _is_test_or_bot(request):
             store.record_funnel_event("check_run", payload.reason_code)
-
-        if new_cookie:
-            response.set_cookie(
-                "cg_anon",
-                new_cookie,
-                max_age=86400 * 30,
-                httponly=True,
-                secure=settings.app_base_url.startswith("https://"),
-                samesite="lax",
-            )
         return decision
 
-    @app.post("/api/webhooks/dispute")
-    async def api_dispute_webhook(
-        request: Request,
-        x_api_key: str | None = Header(default=None),
-    ):
-        """Authenticated Stripe/Shopify dispute webhook receiver returning EV gate verdict JSON."""
-        pro_account = store.verify_api_key(x_api_key or "")
+    async def _handle_rest_dispute_check(request: Request, x_api_key: str | None) -> dict[str, Any]:
+        """Authenticated Backend REST API for Stripe/Shopify dispute objects (called from merchant backend/automation)."""
+        pro_account = await _verify_active_pro_key(x_api_key or "")
         if not pro_account:
             raise HTTPException(
                 status_code=401,
-                detail="Valid X-API-Key required (issued automatically after Stripe Checkout on Starter or Agency plans).",
+                detail="Valid active X-API-Key required (issued after subscribing on Starter or Agency).",
+            )
+        used_month = store.get_monthly_usage(pro_account["key_hash"])
+        if used_month >= int(pro_account["monthly_limit"]):
+            raise HTTPException(
+                status_code=429,
+                detail=f"Monthly plan limit reached ({used_month}/{pro_account['monthly_limit']}).",
             )
         try:
             body = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON payload.")
 
-        # Support both Stripe charge.dispute.created envelope and flat ChargeGate JSON
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Expected JSON object.")
+
         dispute_obj = body.get("data", {}).get("object") if isinstance(body.get("data"), dict) else body
         if not isinstance(dispute_obj, dict):
             raise HTTPException(status_code=400, detail="Expected dispute object.")
 
-        reason_raw = str(dispute_obj.get("reason") or dispute_obj.get("reason_code") or "fraudulent").lower()
+        reason_raw = str(dispute_obj.get("reason") or dispute_obj.get("reason_code") or "").strip().lower()
         reason_map: dict[str, ReasonCode] = {
             "fraudulent": "fraudulent",
             "product_not_received": "product_not_received",
@@ -649,40 +768,96 @@ def create_app() -> FastAPI:
             "credit_not_processed": "credit_not_processed",
             "duplicate": "duplicate",
         }
-        reason_code: ReasonCode = reason_map.get(reason_raw, "fraudulent")
+        if reason_raw not in reason_map:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported or missing reason_code '{reason_raw}'. Supported: {', '.join(sorted(REASON_SPECS.keys()))}.",
+            )
+        reason_code: ReasonCode = reason_map[reason_raw]
 
-        amount_raw = dispute_obj.get("amount", 100)
-        # Stripe sends minor currency units (cents) as integers >= 100 when event type starts with charge.dispute
         is_stripe_event = str(body.get("type", "")).startswith("charge.dispute")
-        amount = float(amount_raw) / 100.0 if is_stripe_event and isinstance(amount_raw, int) else float(amount_raw)
-        currency = str(dispute_obj.get("currency", "EUR")).upper()
+        amount_raw = dispute_obj.get("amount")
+        if amount_raw is None or isinstance(amount_raw, bool):
+            raise HTTPException(status_code=400, detail="Numeric 'amount' is required.")
+        try:
+            amount_num = float(amount_raw)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Field 'amount' must be numeric.")
+        amount = amount_num / 100.0 if is_stripe_event and isinstance(amount_raw, int) else amount_num
+        if amount <= 0 or amount > 250_000:
+            raise HTTPException(status_code=400, detail="Field 'amount' must be between 0.01 and 250000.")
+
+        currency = str(dispute_obj.get("currency") or "EUR").strip().upper()
         if currency not in {"EUR", "USD", "GBP"}:
-            currency = "EUR"
+            raise HTTPException(status_code=400, detail=f"Unsupported currency '{currency}'. Supported: EUR, USD, GBP.")
+
+        # Parse real Stripe evidence_details.due_by Unix timestamp if present
+        days_to_deadline = 10
+        ev_details = dispute_obj.get("evidence_details")
+        if isinstance(ev_details, dict) and isinstance(ev_details.get("due_by"), (int, float)):
+            secs_left = float(ev_details["due_by"]) - time.time()
+            days_to_deadline = max(0, min(120, math.ceil(secs_left / 86400.0)))
+        elif "days_to_deadline" in dispute_obj:
+            try:
+                days_to_deadline = max(0, min(120, int(dispute_obj["days_to_deadline"])))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Field 'days_to_deadline' must be an integer.")
+
+        card_net_raw = str(dispute_obj.get("card_network") or "visa").strip().lower()
+        card_network: CardNetwork = card_net_raw if card_net_raw in {"visa", "mastercard", "amex", "other"} else "other"
+
+        platform_raw = "stripe" if is_stripe_event else str(dispute_obj.get("platform", "stripe")).strip().lower()
+        platform: Platform = "shopify" if platform_raw == "shopify" else "stripe"
 
         ev = dispute_obj.get("evidence") if isinstance(dispute_obj.get("evidence"), dict) else {}
+        default_fee = 20.0 if currency == "EUR" else 15.0
+
         inp = DisputeInput(
-            platform="stripe" if is_stripe_event else str(dispute_obj.get("platform", "stripe")).lower() if str(dispute_obj.get("platform", "stripe")).lower() in {"stripe", "shopify"} else "stripe",
+            platform=platform,
+            card_network=card_network,
             reason_code=reason_code,
             currency=currency,
-            amount=max(1.0, amount),
-            days_to_deadline=int(dispute_obj.get("days_to_deadline", 10)),
+            amount=amount,
+            dispute_fee=float(dispute_obj.get("dispute_fee", default_fee)),
+            counter_fee=float(dispute_obj.get("counter_fee", default_fee)),
+            ops_cost=float(dispute_obj.get("ops_cost", 15.0)),
+            days_to_deadline=days_to_deadline,
             tracking_delivered=bool(ev.get("shipping_tracking_number") or dispute_obj.get("tracking_delivered")),
             address_match=bool(ev.get("shipping_address") or dispute_obj.get("address_match")),
             policy_disclosed=bool(ev.get("refund_policy_disclosure") or ev.get("cancellation_policy_disclosure") or dispute_obj.get("policy_disclosed")),
+            pod_or_signature_attached=bool(ev.get("shipping_documentation") or dispute_obj.get("pod_or_signature_attached")),
             avs_match=bool(dispute_obj.get("avs_match", False)),
             cvv_match=bool(dispute_obj.get("cvv_match", False)),
+            three_ds_authenticated=bool(dispute_obj.get("three_ds_authenticated", False)),
+            ce3_prior_tx_count=int(dispute_obj.get("ce3_prior_tx_count", 0) or 0),
+            ce3_match_ip=bool(dispute_obj.get("ce3_match_ip", False)),
+            ce3_match_device=bool(dispute_obj.get("ce3_match_device", False)),
+            ce3_match_account=bool(dispute_obj.get("ce3_match_account", False)),
+            ce3_match_shipping=bool(dispute_obj.get("ce3_match_shipping", False)),
             support_chat=str(ev.get("customer_communication") or dispute_obj.get("support_chat") or "")[:5500],
             usage_and_tracking=str(ev.get("access_activity_log") or ev.get("uncategorized_text") or dispute_obj.get("usage_and_tracking") or "")[:5500],
         )
         rules = evaluate_deterministic_rules(inp)
         ai_result = await evaluate_with_reax(settings, inp, rules)
         decision = compute_final_decision(inp, rules, ai_result)
+
+        used_after = store.increment_monthly_usage(pro_account["key_hash"]) if ai_result.get("status") in {"ok", "unconfigured"} else used_month
         return {
             "dispute_id": dispute_obj.get("id"),
             "plan": pro_account["plan"],
+            "monthly_used": used_after,
+            "monthly_limit": pro_account["monthly_limit"],
             "human_review_required": True,
             **decision,
         }
+
+    @app.post("/api/v1/disputes/check")
+    async def api_v1_dispute_check(request: Request, x_api_key: str | None = Header(default=None)):
+        return await _handle_rest_dispute_check(request, x_api_key)
+
+    @app.post("/api/webhooks/dispute")
+    async def api_dispute_webhook_alias(request: Request, x_api_key: str | None = Header(default=None)):
+        return await _handle_rest_dispute_check(request, x_api_key)
 
     @app.post("/api/checkout")
     async def api_checkout(payload: CheckoutRequest, request: Request):
@@ -717,10 +892,11 @@ def create_app() -> FastAPI:
 
     @app.post("/api/webhooks/stripe")
     async def api_stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None)):
+        if not settings.stripe_webhook_secret:
+            raise HTTPException(status_code=503, detail="Stripe webhook secret not configured.")
         raw = await request.body()
-        if settings.stripe_webhook_secret:
-            if not verify_stripe_webhook_signature(raw, stripe_signature or "", settings.stripe_webhook_secret):
-                raise HTTPException(status_code=400, detail="Invalid Stripe signature.")
+        if not verify_stripe_webhook_signature(raw, stripe_signature or "", settings.stripe_webhook_secret):
+            raise HTTPException(status_code=400, detail="Invalid Stripe signature.")
         try:
             event = json.loads(raw.decode("utf-8"))
         except Exception:
@@ -733,9 +909,23 @@ def create_app() -> FastAPI:
 
     @app.post("/api/track")
     async def api_track(payload: TrackRequest, request: Request):
+        if payload.event not in ALLOWED_TRACK_EVENTS or payload.page not in ALLOWED_TRACK_PAGES:
+            raise HTTPException(status_code=400, detail="Unsupported tracking event or page.")
         if not _is_test_or_bot(request):
             store.record_funnel_event(payload.event, payload.page)
         return {"ok": True}
+
+    @app.exception_handler(404)
+    async def custom_404_handler(request: Request, exc: HTTPException):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        ctx = _base_ctx(
+            request,
+            title="Page Not Found | ChargeGate",
+            description="Page not found. Return to ChargeGate's free Stripe and Shopify chargeback evidence checker.",
+            path=request.url.path,
+        )
+        return TEMPLATES.TemplateResponse(request, "404.html", ctx, status_code=404)
 
     return app
 
