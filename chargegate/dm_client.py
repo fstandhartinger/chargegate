@@ -167,6 +167,10 @@ async def evaluate_with_reax(
     elapsed_ms = round((time.perf_counter() - t0) * 1000)
     if resp.status_code == 200:
         data = resp.json()
+        try:
+            latency_ms = round(float(resp.headers.get("S1-Latency-Ms") or elapsed_ms))
+        except (TypeError, ValueError):
+            latency_ms = elapsed_ms
         return {
             "status": "ok",
             "model": data.get("model") or settings.dm_model,
@@ -175,7 +179,7 @@ async def evaluate_with_reax(
             "execution_region": resp.headers.get("S1-Execution-Region"),
             "tee": "reax-1.5" in (data.get("model") or settings.dm_model) or "tee" in (data.get("model") or settings.dm_model),
             "request_id": data.get("id") or resp.headers.get("S1-Request-Id"),
-            "latency_ms": int(resp.headers.get("S1-Latency-Ms") or elapsed_ms),
+            "latency_ms": latency_ms,
             "answers": data.get("answers") or {},
             "usage": data.get("usage") or {},
         }
