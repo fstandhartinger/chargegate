@@ -1,0 +1,754 @@
+"""Deterministic card-network rules, Visa CE 3.0 check, EV gate, and dossier export."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+ReasonCode = Literal[
+    "fraudulent",
+    "product_not_received",
+    "product_unacceptable",
+    "subscription_canceled",
+    "credit_not_processed",
+    "duplicate",
+]
+
+Platform = Literal["stripe", "shopify"]
+
+
+@dataclass(frozen=True)
+class ReasonCodeSpec:
+    code: ReasonCode
+    label: str
+    visa_mc_codes: str
+    summary: str
+    primary_fields: list[tuple[str, str, str]]  # (check_key, label, stripe_evidence_field)
+    rubric_guidance: str
+
+
+REASON_SPECS: dict[ReasonCode, ReasonCodeSpec] = {
+    "fraudulent": ReasonCodeSpec(
+        code="fraudulent",
+        label="Fraudulent / Unrecognized",
+        visa_mc_codes="Visa 10.4 · Mastercard 4837",
+        summary="Cardholder claims they did not authorize the payment. Strongest defenses: Visa CE 3.0 prior transactions, AVS/CVV + 3DS, IP/device linkage, and post-purchase customer usage or communication.",
+        primary_fields=[
+            ("ce3_eligible", "Visa CE 3.0 (2+ undisputed prior charges 120–365d + 2 matching elements)", "uncategorized_text / enhanced_eligibility"),
+            ("avs_cvv_match", "AVS & CVV match recorded at checkout", "customer_purchase_ip / billing_address"),
+            ("three_ds_or_device", "3D Secure / device or IP match to account history", "customer_purchase_ip"),
+            ("delivery_or_usage", "Confirmed delivery to billing/verified address OR active account/service usage logs", "access_activity_log / shipping_tracking_number"),
+            ("customer_communication", "Direct customer communication acknowledging the account or order", "customer_communication"),
+        ],
+        rubric_guidance="For fraudulent disputes (Visa 10.4 / MC 4837), issuers require clear proof tying the legitimate cardholder to the transaction: device/IP continuity, prior undisputed history (Visa CE 3.0), active usage logs, or confirmed delivery to a verified address.",
+    ),
+    "product_not_received": ReasonCodeSpec(
+        code="product_not_received",
+        label="Product Not Received (PNR)",
+        visa_mc_codes="Visa 13.1 · Mastercard 4855",
+        summary="Cardholder claims physical goods or digital services were never delivered. Issuers require carrier delivery confirmation prior to dispute date, address match, or timestamped service access logs.",
+        primary_fields=[
+            ("tracking_delivered", "Carrier tracking showing Delivered status before dispute date", "shipping_tracking_number / shipping_carrier"),
+            ("address_match", "Shipping address matches order & verified customer address", "shipping_address"),
+            ("pod_or_signature", "Signed delivery confirmation or Proof-of-Delivery (POD) photo", "shipping_documentation"),
+            ("customer_communication", "Support thread showing delivery status or customer acknowledgment", "customer_communication"),
+        ],
+        rubric_guidance="For product_not_received (Visa 13.1 / MC 4855), issuers look for verifiable carrier delivery confirmation to the exact shipping address before the dispute date, ideally with signature or POD photo, or timestamped digital delivery/access logs.",
+    ),
+    "product_unacceptable": ReasonCodeSpec(
+        code="product_unacceptable",
+        label="Product Unacceptable / Not as Described",
+        visa_mc_codes="Visa 13.3 · Mastercard 4853",
+        summary="Cardholder claims the item or service was defective, damaged, or materially different from the description. Issuers check product listing accuracy, disclosed return policy, and merchant resolution attempts.",
+        primary_fields=[
+            ("policy_disclosed", "Return/refund policy clearly disclosed before checkout", "refund_policy / refund_policy_disclosure"),
+            ("product_match_proof", "Product description/specs & fulfillment evidence matching delivered item", "product_description"),
+            ("resolution_attempt", "Support log showing merchant offered troubleshooting, replacement, or return path", "customer_communication"),
+            ("delivery_proof", "Delivery confirmation or service fulfillment log", "shipping_documentation / service_documentation"),
+        ],
+        rubric_guidance="For product_unacceptable (Visa 13.3 / MC 4853), issuers weigh whether the merchant accurately described the product/service, clearly disclosed return terms before checkout, and responded constructively to resolve the complaint.",
+    ),
+    "subscription_canceled": ReasonCodeSpec(
+        code="subscription_canceled",
+        label="Subscription Canceled",
+        visa_mc_codes="Visa 13.2 · Mastercard 4841",
+        summary="Cardholder claims recurring billing continued after cancellation. Issuers require checkout recurring-billing consent, cancellation policy disclosure, absence of timely cancellation request, and post-billing usage logs.",
+        primary_fields=[
+            ("policy_disclosed", "Cancellation & renewal terms disclosed and accepted at checkout", "cancellation_policy / cancellation_policy_disclosure"),
+            ("no_prior_cancel", "Proof no valid cancellation request was received prior to renewal cutoff", "cancellation_rebuttal"),
+            ("usage_after_billing", "Active login/API/product usage logs after the disputed billing date", "access_activity_log"),
+            ("customer_communication", "Renewal reminder emails & support conversation history", "customer_communication"),
+        ],
+        rubric_guidance="For subscription_canceled (Visa 13.2 / MC 4841), issuers strictly require checkout disclosure of renewal/cancellation terms, proof the cardholder did not cancel before the cutoff, and ideally proof the customer continued using the service after the charge.",
+    ),
+    "credit_not_processed": ReasonCodeSpec(
+        code="credit_not_processed",
+        label="Credit / Refund Not Processed",
+        visa_mc_codes="Visa 13.6 · Mastercard 4860",
+        summary="Cardholder claims an expected refund or credit was never issued. Issuers require either proof of refund already issued or clear non-refundable policy acceptance at checkout.",
+        primary_fields=[
+            ("policy_disclosed", "Refund/cancellation terms clearly disclosed and accepted prior to payment", "refund_policy / refund_policy_disclosure"),
+            ("refund_rebuttal", "Evidence either refund was already processed (ARN/receipt) or claim violates disclosed terms", "refund_refusal_explanation"),
+            ("customer_communication", "Support messages explaining refund eligibility or credit status", "customer_communication"),
+        ],
+        rubric_guidance="For credit_not_processed (Visa 13.6 / MC 4860), issuers require unambiguous pre-checkout refund policy disclosure or proof that the promised credit was already issued to the card.",
+    ),
+    "duplicate": ReasonCodeSpec(
+        code="duplicate",
+        label="Duplicate Charge",
+        visa_mc_codes="Visa 12.6 · Mastercard 4834",
+        summary="Cardholder claims they were billed twice for the same purchase. Issuers require distinct invoices, order IDs, timestamps, or delivered goods/services for each charge.",
+        primary_fields=[
+            ("distinct_orders", "Separate receipts, order IDs, timestamps, or distinct line items for each charge", "duplicate_charge_documentation"),
+            ("delivery_or_usage", "Fulfillment or usage confirmation covering both transactions", "shipping_documentation / access_activity_log"),
+            ("customer_communication", "Clarification sent to customer explaining both charges", "customer_communication"),
+        ],
+        rubric_guidance="For duplicate disputes (Visa 12.6 / MC 4834), issuers need concrete documentation proving the two charges correspond to distinct orders, billing periods, or delivered items.",
+    ),
+}
+
+
+SAMPLE_CASES: dict[str, dict[str, Any]] = {
+    "fraudulent_ce3": {
+        "title": "SaaS Annual Plan · €289 · Fraudulent (Visa CE 3.0)",
+        "badge": "Strong · Likely SUBMIT",
+        "platform": "stripe",
+        "reason_code": "fraudulent",
+        "currency": "EUR",
+        "amount": 289.0,
+        "dispute_fee": 15.0,
+        "counter_fee": 0.0,
+        "ops_cost": 15.0,
+        "days_to_deadline": 11,
+        "avs_match": True,
+        "cvv_match": True,
+        "three_ds_authenticated": False,
+        "tracking_delivered": False,
+        "address_match": True,
+        "policy_disclosed": True,
+        "ce3_prior_tx_count": 2,
+        "ce3_matching_elements": 2,
+        "support_chat": (
+            "2026-12-03 09:14 UTC — Customer (alex@nordicops.example) emailed support from the billing email on file: "
+            "'Hi, can we switch our workspace from monthly to the Annual Pro seat bundle before Q1?' "
+            "2026-12-03 09:29 UTC — Support sent upgrade link. Customer replied 'Done, invoice received, thanks!'"
+        ),
+        "usage_and_tracking": (
+            "Account ID acct_9812 created 2026-04-12. Prior undisputed Visa charges on same card fingerprint: "
+            "2026-05-12 (€29, settled) and 2026-06-12 (€29, settled) — both within Visa CE 3.0 120–365 day window. "
+            "Matching core elements: Login IP 195.201.44.18 (identical across prior charges and 2026-12-03 upgrade), "
+            "verified account email alex@nordicops.example, and device fingerprint dev_44a9. "
+            "42 authenticated dashboard sessions and 18 API exports logged between 2026-12-04 and 2026-12-21."
+        ),
+    },
+    "pnr_missing_pod": {
+        "title": "DTC Physical Order · €185 · Product Not Received (Gap)",
+        "badge": "Gap · Likely COLLECT MORE",
+        "platform": "shopify",
+        "reason_code": "product_not_received",
+        "currency": "EUR",
+        "amount": 185.0,
+        "dispute_fee": 15.0,
+        "counter_fee": 15.0,
+        "ops_cost": 15.0,
+        "days_to_deadline": 9,
+        "avs_match": True,
+        "cvv_match": True,
+        "three_ds_authenticated": True,
+        "tracking_delivered": True,
+        "address_match": False,
+        "policy_disclosed": True,
+        "ce3_prior_tx_count": 0,
+        "ce3_matching_elements": 0,
+        "support_chat": (
+            "2026-12-19 — Customer wrote in Shopify Inbox: 'Tracking says delivered on Dec 17, but nothing was in my lobby. "
+            "My building requires buzz-in.' No follow-up response from merchant yet; carrier GPS/POD photo not attached yet."
+        ),
+        "usage_and_tracking": (
+            "DHL tracking #0034043419283746 shows status 'Delivered to neighbor / front desk' on 2026-12-17. "
+            "Shipping address street matches order, but apartment/unit number was omitted on label and no signature "
+            "or Proof-of-Delivery photo has been requested from DHL yet."
+        ),
+    },
+    "sub_weak_accept": {
+        "title": "Monthly Subscription · €29 · Canceled (Low EV)",
+        "badge": "Weak · Likely ACCEPT",
+        "platform": "stripe",
+        "reason_code": "subscription_canceled",
+        "currency": "EUR",
+        "amount": 29.0,
+        "dispute_fee": 15.0,
+        "counter_fee": 15.0,
+        "ops_cost": 20.0,
+        "days_to_deadline": 6,
+        "avs_match": True,
+        "cvv_match": True,
+        "three_ds_authenticated": False,
+        "tracking_delivered": False,
+        "address_match": False,
+        "policy_disclosed": False,
+        "ce3_prior_tx_count": 0,
+        "ce3_matching_elements": 0,
+        "support_chat": (
+            "2026-11-28 — Customer emailed support@example: 'Please cancel my subscription before December.' "
+            "Ticket was auto-closed due to backlog without confirming cancellation; renewal billed on 2026-12-01."
+        ),
+        "usage_and_tracking": (
+            "Last customer login was 2026-11-25 (6 days before renewal). Zero logins or API activity after 2026-12-01. "
+            "Checkout did not record explicit checkbox timestamp for renewal/cancellation policy."
+        ),
+    },
+}
+
+
+@dataclass
+class DisputeInput:
+    platform: Platform
+    reason_code: ReasonCode
+    currency: str
+    amount: float
+    dispute_fee: float = 15.0
+    counter_fee: float = 0.0
+    ops_cost: float = 15.0
+    days_to_deadline: int = 10
+    avs_match: bool = False
+    cvv_match: bool = False
+    three_ds_authenticated: bool = False
+    tracking_delivered: bool = False
+    address_match: bool = False
+    policy_disclosed: bool = False
+    ce3_prior_tx_count: int = 0
+    ce3_matching_elements: int = 0
+    support_chat: str = ""
+    usage_and_tracking: str = ""
+    has_pod_image: bool = False
+
+
+@dataclass
+class CheckItem:
+    key: str
+    label: str
+    status: Literal["pass", "missing", "warn"]
+    stripe_field: str
+    detail: str
+    uplift_hint: str = ""
+
+
+@dataclass
+class RuleAssessment:
+    completeness_pct: int
+    rule_prior: float
+    ce3_qualified: bool
+    deadline_urgent: bool
+    deadline_expired: bool
+    checks: list[CheckItem] = field(default_factory=list)
+    missing_critical: list[CheckItem] = field(default_factory=list)
+    hard_cap_max_p: float = 0.96
+    hard_floor_min_p: float = 0.04
+
+
+def evaluate_deterministic_rules(inp: DisputeInput) -> RuleAssessment:
+    """Run deterministic card-network & Visa CE 3.0 checks prior to AI evaluation."""
+    checks: list[CheckItem] = []
+    missing_critical: list[CheckItem] = []
+
+    text_combined = f"{inp.support_chat}\n{inp.usage_and_tracking}".strip()
+    has_support = len(inp.support_chat.strip()) >= 25
+    has_usage_or_tracking_text = len(inp.usage_and_tracking.strip()) >= 25
+
+    ce3_qualified = (
+        inp.reason_code == "fraudulent"
+        and inp.ce3_prior_tx_count >= 2
+        and inp.ce3_matching_elements >= 2
+    )
+    deadline_expired = inp.days_to_deadline <= 0
+    deadline_urgent = 0 < inp.days_to_deadline <= 3
+
+    if deadline_expired:
+        checks.append(
+            CheckItem(
+                key="deadline",
+                label="Submission deadline window",
+                status="missing",
+                stripe_field="evidence_details.due_by",
+                detail="Dispute deadline has expired (0 days left). Card networks reject late submissions.",
+            )
+        )
+    elif deadline_urgent:
+        checks.append(
+            CheckItem(
+                key="deadline",
+                label="Submission deadline window",
+                status="warn",
+                stripe_field="evidence_details.due_by",
+                detail=f"Only {inp.days_to_deadline} day(s) left before issuer cutoff. Submit or gather missing proof immediately.",
+            )
+        )
+    else:
+        checks.append(
+            CheckItem(
+                key="deadline",
+                label="Submission deadline window",
+                status="pass",
+                stripe_field="evidence_details.due_by",
+                detail=f"{inp.days_to_deadline} days remaining before submission cutoff.",
+            )
+        )
+
+    hard_cap = 0.95
+    hard_floor = 0.04
+    score_points = 0.0
+    max_points = 0.0
+
+    if inp.reason_code == "fraudulent":
+        max_points = 100.0
+        if ce3_qualified:
+            score_points += 42.0
+            hard_floor = max(hard_floor, 0.70)
+            checks.append(
+                CheckItem(
+                    key="ce3",
+                    label="Visa Compelling Evidence 3.0 (CE 3.0)",
+                    status="pass",
+                    stripe_field="uncategorized_text / Visa CE 3.0",
+                    detail=f"Qualified: {inp.ce3_prior_tx_count} undisputed prior transactions (120–365d) with {inp.ce3_matching_elements} matching core elements.",
+                )
+            )
+        else:
+            checks.append(
+                CheckItem(
+                    key="ce3",
+                    label="Visa Compelling Evidence 3.0 (CE 3.0)",
+                    status="warn",
+                    stripe_field="uncategorized_text / Visa CE 3.0",
+                    detail="Not met (requires >=2 undisputed prior transactions 120–365d old + >=2 matching elements like IP/device/account).",
+                    uplift_hint="Check if this customer has 2+ prior undisputed charges from 120–365 days ago on the same card/IP/device.",
+                )
+            )
+
+        if inp.avs_match and inp.cvv_match:
+            score_points += 18.0
+            checks.append(CheckItem("avs_cvv", "AVS & CVV verification", "pass", "billing_address", "Both AVS and CVV matched at authorization."))
+        elif inp.avs_match or inp.cvv_match:
+            score_points += 9.0
+            checks.append(CheckItem("avs_cvv", "AVS & CVV verification", "warn", "billing_address", "Partial AVS/CVV match only — supplement with IP/device/usage proof."))
+        else:
+            item = CheckItem("avs_cvv", "AVS & CVV verification", "missing", "billing_address", "Neither AVS nor CVV match flagged.", "Include AVS/CVV gateway logs from Stripe/Shopify payment metadata.")
+            checks.append(item)
+            missing_critical.append(item)
+
+        if inp.three_ds_authenticated:
+            score_points += 15.0
+            checks.append(CheckItem("3ds", "3D Secure authentication", "pass", "customer_purchase_ip", "3DS authentication present (strong issuer signal / potential liability shift)."))
+        else:
+            checks.append(CheckItem("3ds", "3D Secure authentication", "warn", "customer_purchase_ip", "No 3DS authentication recorded; rely on CE 3.0, IP/device continuity, and usage/delivery logs."))
+
+        if has_usage_or_tracking_text or inp.tracking_delivered or inp.has_pod_image:
+            score_points += 15.0
+            checks.append(CheckItem("usage_delivery", "Usage logs or delivery linkage", "pass", "access_activity_log / shipping_tracking_number", "Corroborating account activity or fulfillment logs supplied."))
+        else:
+            item = CheckItem("usage_delivery", "Usage logs or delivery linkage", "missing", "access_activity_log", "No login/IP activity log or delivery proof attached.", "Export timestamped login IPs, device IDs, or carrier delivery logs tying the cardholder to usage.")
+            checks.append(item)
+            missing_critical.append(item)
+            if not ce3_qualified:
+                hard_cap = min(hard_cap, 0.52)
+
+        if has_support:
+            score_points += 10.0
+            checks.append(CheckItem("support_chat", "Customer communication", "pass", "customer_communication", "Support/email thread supplied for narrative corroboration."))
+        else:
+            checks.append(CheckItem("support_chat", "Customer communication", "warn", "customer_communication", "No customer email/chat included.", "Attach any pre- or post-order email confirming the account or purchase."))
+
+    elif inp.reason_code == "product_not_received":
+        max_points = 100.0
+        if inp.tracking_delivered:
+            score_points += 40.0
+            checks.append(CheckItem("tracking", "Carrier tracking status = Delivered", "pass", "shipping_tracking_number", "Carrier confirms delivery before dispute date."))
+        else:
+            item = CheckItem("tracking", "Carrier tracking status = Delivered", "missing", "shipping_tracking_number", "No confirmed carrier delivery status.", "Attach carrier tracking URL/number showing Delivered before dispute date (or digital access timestamps).")
+            checks.append(item)
+            missing_critical.append(item)
+            hard_cap = min(hard_cap, 0.38)
+
+        if inp.address_match:
+            score_points += 25.0
+            checks.append(CheckItem("addr_match", "Verified shipping address match", "pass", "shipping_address", "Delivered destination matches customer's checkout shipping address."))
+        else:
+            item = CheckItem("addr_match", "Verified shipping address match", "missing", "shipping_address", "Shipping address match not confirmed.", "Confirm carrier delivered to the exact street & unit number from the checkout invoice.")
+            checks.append(item)
+            missing_critical.append(item)
+            hard_cap = min(hard_cap, 0.62)
+
+        if inp.has_pod_image or ("signature" in text_combined.lower() or "signed" in text_combined.lower() or "pod" in text_combined.lower()):
+            score_points += 20.0
+            checks.append(CheckItem("pod", "Signature / POD photo proof", "pass", "shipping_documentation", "POD photo or signature reference included."))
+        else:
+            item = CheckItem("pod", "Signature / POD photo proof", "warn", "shipping_documentation", "No signature confirmation or POD delivery photo attached.", "Request carrier Proof-of-Delivery photo or GPS drop-off confirmation (especially for orders >= €150).")
+            checks.append(item)
+            missing_critical.append(item)
+
+        if has_support or has_usage_or_tracking_text:
+            score_points += 15.0
+            checks.append(CheckItem("narrative", "Fulfillment & support record", "pass", "customer_communication", "Tracking/support context included for issuer review."))
+        else:
+            item = CheckItem("narrative", "Fulfillment & support record", "missing", "customer_communication", "Missing tracking notes or customer support transcript.", "Include order confirmation email and full carrier tracking timeline.")
+            checks.append(item)
+            missing_critical.append(item)
+
+    elif inp.reason_code == "subscription_canceled":
+        max_points = 100.0
+        if inp.policy_disclosed:
+            score_points += 35.0
+            checks.append(CheckItem("policy", "Cancellation policy disclosed at checkout", "pass", "cancellation_policy_disclosure", "Recurring billing & cancellation terms disclosed prior to purchase."))
+        else:
+            item = CheckItem("policy", "Cancellation policy disclosed at checkout", "missing", "cancellation_policy_disclosure", "Checkout cancellation policy disclosure not confirmed.", "Attach screenshot of checkout renewal terms and customer consent timestamp.")
+            checks.append(item)
+            missing_critical.append(item)
+            hard_cap = min(hard_cap, 0.45)
+
+        if has_usage_or_tracking_text:
+            score_points += 35.0
+            checks.append(CheckItem("usage_logs", "Post-billing usage / login logs", "pass", "access_activity_log", "Activity/login log supplied for semantic verification."))
+        else:
+            item = CheckItem("usage_logs", "Post-billing usage / login logs", "missing", "access_activity_log", "No post-billing usage logs supplied.", "Export login timestamps, IP addresses, or feature usage after the disputed billing date.")
+            checks.append(item)
+            missing_critical.append(item)
+            hard_cap = min(hard_cap, 0.58)
+
+        if has_support:
+            score_points += 30.0
+            checks.append(CheckItem("support_chat", "Cancellation rebuttal & support history", "pass", "cancellation_rebuttal", "Support communication provided to verify whether timely cancellation occurred."))
+        else:
+            item = CheckItem("support_chat", "Cancellation rebuttal & support history", "warn", "cancellation_rebuttal", "No support/cancellation ticket log included.", "Include billing reminder emails and confirm no cancellation ticket arrived before renewal cutoff.")
+            checks.append(item)
+            missing_critical.append(item)
+
+    else:
+        # product_unacceptable, credit_not_processed, duplicate
+        max_points = 100.0
+        if inp.policy_disclosed:
+            score_points += 35.0
+            checks.append(CheckItem("policy", "Terms / refund policy disclosed", "pass", "refund_policy_disclosure", "Policy disclosure confirmed prior to checkout."))
+        else:
+            item = CheckItem("policy", "Terms / refund policy disclosed", "missing", "refund_policy_disclosure", "No pre-checkout refund/return policy disclosure confirmed.", "Attach checkout screenshot and URL of your published refund/return policy.")
+            checks.append(item)
+            missing_critical.append(item)
+            if inp.reason_code in ("product_unacceptable", "credit_not_processed"):
+                hard_cap = min(hard_cap, 0.52)
+
+        if has_support:
+            score_points += 35.0
+            checks.append(CheckItem("support_chat", "Customer support & resolution history", "pass", "customer_communication", "Support thread supplied for issuer review."))
+        else:
+            item = CheckItem("support_chat", "Customer support & resolution history", "missing", "customer_communication", "No customer communication included.", "Include full email/helpdesk thread showing your response or resolution offer.")
+            checks.append(item)
+            missing_critical.append(item)
+
+        if has_usage_or_tracking_text or inp.tracking_delivered or inp.has_pod_image:
+            score_points += 30.0
+            checks.append(CheckItem("fulfillment", "Order / fulfillment / receipt documentation", "pass", "product_description / service_documentation", "Supporting fulfillment or receipt records supplied."))
+        else:
+            item = CheckItem("fulfillment", "Order / fulfillment / receipt documentation", "missing", "service_documentation", "No fulfillment, order ID, or usage records provided.", "Attach itemized invoice, product spec page, or delivery confirmation.")
+            checks.append(item)
+            missing_critical.append(item)
+
+    if deadline_expired:
+        hard_cap = 0.05
+        score_points = min(score_points, 10.0)
+
+    completeness_pct = max(0, min(100, round((score_points / max_points) * 100)))
+    rule_prior = max(0.05, min(0.92, 0.12 + 0.72 * (completeness_pct / 100.0)))
+    if ce3_qualified:
+        rule_prior = max(rule_prior, 0.78)
+    if deadline_expired:
+        rule_prior = 0.02
+
+    return RuleAssessment(
+        completeness_pct=completeness_pct,
+        rule_prior=round(rule_prior, 4),
+        ce3_qualified=ce3_qualified,
+        deadline_urgent=deadline_urgent,
+        deadline_expired=deadline_expired,
+        checks=checks,
+        missing_critical=missing_critical,
+        hard_cap_max_p=hard_cap,
+        hard_floor_min_p=hard_floor,
+    )
+
+
+def compute_final_decision(
+    inp: DisputeInput,
+    rules: RuleAssessment,
+    ai_result: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Combine deterministic rules with live reax-1.5 calibrated probabilities into EV decision."""
+    spec = REASON_SPECS[inp.reason_code]
+
+    ai_available = bool(ai_result and ai_result.get("status") == "ok")
+    p_ai_noul: float | None = None
+    p_ai_score_norm: float | None = None
+    ai_critical_gap: str | None = None
+    ai_gap_confidence: float | None = None
+
+    if ai_available and ai_result is not None:
+        answers = ai_result.get("answers", {})
+        ev_ans = answers.get("evidence_strength") or {}
+        if isinstance(ev_ans.get("noul"), (int, float)):
+            p_ai_noul = max(0.0, min(1.0, float(ev_ans["noul"])))
+        score_ans = answers.get("dispute_outcome") or {}
+        if isinstance(score_ans.get("score"), (int, float)):
+            # 0..4 scale normalized to [0.05, 0.95]
+            p_ai_score_norm = max(0.05, min(0.95, (float(score_ans["score"]) / 4.0) * 0.90 + 0.05))
+        gap_ans = answers.get("critical_gap") or {}
+        ai_critical_gap = gap_ans.get("choice")
+        if isinstance(gap_ans.get("confidence"), (int, float)):
+            ai_gap_confidence = float(gap_ans["confidence"])
+
+    if ai_available and p_ai_noul is not None:
+        if p_ai_score_norm is not None:
+            ai_blend = 0.58 * p_ai_noul + 0.42 * p_ai_score_norm
+        else:
+            ai_blend = p_ai_noul
+        # Weighted combination: 65% calibrated EU-TEE reax-1.5 + 35% deterministic card-network rule score
+        raw_p = 0.65 * ai_blend + 0.35 * rules.rule_prior
+        if rules.ce3_qualified and ai_blend >= 0.45:
+            raw_p = max(raw_p, 0.78)
+        if ai_critical_gap == "contradiction_in_support_chat":
+            raw_p = min(raw_p, 0.28)
+        p_win = max(rules.hard_floor_min_p if ai_critical_gap != "contradiction_in_support_chat" else 0.03, min(rules.hard_cap_max_p, raw_p))
+        calibration_source = "rules + reax-1.5 EU-TEE"
+    else:
+        p_win = max(0.03, min(rules.hard_cap_max_p, rules.rule_prior))
+        calibration_source = "deterministic_rules_only"
+
+    p_win = round(max(0.02, min(0.96, p_win)), 3)
+
+    # Expected Value calculation:
+    # Base dispute-received fee (e.g. €15) is sunk as soon as the dispute opens.
+    # Fighting recovers `amount` with probability p_win, risks incremental `counter_fee` on loss, and costs `ops_cost`.
+    expected_recovery = round(p_win * inp.amount, 2)
+    incremental_cost = round((1.0 - p_win) * inp.counter_fee + inp.ops_cost, 2)
+    ev_net = round(expected_recovery - incremental_cost, 2)
+    breakeven_p = round(
+        min(1.0, max(0.0, (inp.counter_fee + inp.ops_cost) / max(1.0, inp.amount + inp.counter_fee))),
+        3,
+    )
+
+    # Competitor commission comparisons IF won (verified Dec 2026 public pricing)
+    stripe_smart_fee = round(inp.amount * 0.30, 2)
+    chargeflow_fee = round(inp.amount * 0.25, 2)
+    disputifier_fee = round(min(250.0, inp.amount * 0.20), 2)
+
+    # Action recommendation
+    has_blocking_missing = any(c.status == "missing" for c in rules.missing_critical)
+    contradiction_flag = ai_critical_gap == "contradiction_in_support_chat"
+
+    if rules.deadline_expired:
+        verdict = "accept"
+        verdict_label = "ACCEPT LOSS (DEADLINE EXPIRED)"
+        verdict_reason = "Submission window has closed. Card networks automatically reject late evidence."
+    elif contradiction_flag and p_win < 0.30:
+        verdict = "accept"
+        verdict_label = "ACCEPT LOSS"
+        verdict_reason = (
+            f"Support log contradicts the merchant rebuttal (calibrated P(win) = {round(p_win * 100)}%, "
+            f"net EV = {ev_net:+.2f} {inp.currency}). Save ops time and avoid extra countered-dispute fees."
+        )
+    elif ev_net <= 0 and p_win < 0.35:
+        verdict = "accept"
+        verdict_label = "ACCEPT LOSS"
+        verdict_reason = (
+            f"Expected net recovery ({ev_net:+.2f} {inp.currency}) is negative at P(win) = {round(p_win * 100)}% "
+            f"(break-even requires >= {round(breakeven_p * 100)}%). Accepting saves team time and countered fees."
+        )
+    elif p_win >= 0.56 and ev_net > 0 and not has_blocking_missing and ai_critical_gap in (None, "none_ready_to_submit", "weak_rebuttal_narrative"):
+        verdict = "submit"
+        verdict_label = "SUBMIT EVIDENCE NOW"
+        verdict_reason = (
+            f"Strong evidence package (P(win) = {round(p_win * 100)}%, expected net recovery +{ev_net:.2f} {inp.currency}). "
+            f"Export the Stripe/Shopify dossier below and submit before the {inp.days_to_deadline}-day cutoff."
+        )
+    elif ev_net > 0 or (inp.amount >= 75 and rules.days_to_deadline >= 2 and not contradiction_flag):
+        verdict = "collect_more"
+        verdict_label = "COLLECT MISSING PROOF FIRST"
+        verdict_reason = (
+            f"Current P(win) is {round(p_win * 100)}% (EV {ev_net:+.2f} {inp.currency}), but specific high-impact gaps "
+            f"can be closed before your {inp.days_to_deadline}-day deadline to lift win odds above {min(85, round((p_win + 0.22) * 100))}%."
+        )
+    else:
+        verdict = "accept"
+        verdict_label = "ACCEPT LOSS"
+        verdict_reason = (
+            f"Low expected value ({ev_net:+.2f} {inp.currency}) at P(win) = {round(p_win * 100)}%. "
+            f"Not worth fighting unless stronger proof exists."
+        )
+
+    gap_labels = {
+        "none_ready_to_submit": "No major semantic gap detected — evidence directly addresses the reason code.",
+        "missing_delivery_or_usage_proof": "Missing corroborated delivery confirmation, POD photo, or post-purchase usage logs.",
+        "missing_policy_or_consent_proof": "Missing clear pre-checkout disclosure or customer consent proof for refund/cancellation terms.",
+        "contradiction_in_support_chat": "Support transcript appears to contradict the merchant rebuttal (e.g. unhonored cancellation or refund promise).",
+        "weak_rebuttal_narrative": "Core proof exists, but the rebuttal narrative should explicitly link dates, IDs, and card-network criteria.",
+    }
+
+    action_items: list[str] = []
+    if ai_critical_gap and ai_critical_gap != "none_ready_to_submit":
+        action_items.append(f"AI Rubric Gap ({ai_critical_gap}): {gap_labels.get(ai_critical_gap, ai_critical_gap)}")
+    for item in rules.missing_critical:
+        if item.uplift_hint:
+            action_items.append(f"[{item.stripe_field}] {item.uplift_hint}")
+        else:
+            action_items.append(f"[{item.stripe_field}] {item.detail}")
+    if not action_items:
+        action_items.append("Package is complete. Copy the structured Evidence Dossier below and submit in Stripe Dashboard or Shopify Admin (human final review).")
+
+    dossier_md = build_evidence_dossier(
+        inp=inp,
+        spec=spec,
+        rules=rules,
+        verdict_label=verdict_label,
+        p_win=p_win,
+        ev_net=ev_net,
+        action_items=action_items,
+        ai_gap_text=gap_labels.get(ai_critical_gap or "", ""),
+    )
+
+    return {
+        "verdict": verdict,
+        "verdict_label": verdict_label,
+        "verdict_reason": verdict_reason,
+        "p_win": p_win,
+        "p_win_pct": round(p_win * 100, 1),
+        "breakeven_p_pct": round(breakeven_p * 100, 1),
+        "expected_recovery": expected_recovery,
+        "incremental_cost": incremental_cost,
+        "ev_net": ev_net,
+        "currency": inp.currency,
+        "amount": inp.amount,
+        "dispute_fee_sunk": inp.dispute_fee,
+        "counter_fee": inp.counter_fee,
+        "ops_cost": inp.ops_cost,
+        "completeness_pct": rules.completeness_pct,
+        "ce3_qualified": rules.ce3_qualified,
+        "deadline_urgent": rules.deadline_urgent,
+        "deadline_expired": rules.deadline_expired,
+        "reason_spec": {
+            "code": spec.code,
+            "label": spec.label,
+            "visa_mc_codes": spec.visa_mc_codes,
+        },
+        "checks": [
+            {
+                "key": c.key,
+                "label": c.label,
+                "status": c.status,
+                "stripe_field": c.stripe_field,
+                "detail": c.detail,
+                "uplift_hint": c.uplift_hint,
+            }
+            for c in rules.checks
+        ],
+        "action_items": action_items,
+        "fee_comparison": {
+            "chargegate_per_dispute": 0.0,
+            "chargegate_monthly_flat_eur": 59.0,
+            "stripe_smart_disputes_30pct": stripe_smart_fee,
+            "chargeflow_25pct": chargeflow_fee,
+            "disputifier_20pct_cap250": disputifier_fee,
+        },
+        "ai": {
+            "status": (ai_result or {}).get("status", "unavailable"),
+            "calibration_source": calibration_source,
+            "model": (ai_result or {}).get("model"),
+            "tier": (ai_result or {}).get("tier"),
+            "tee": (ai_result or {}).get("tee", False),
+            "multimodal": inp.has_pod_image and ai_available,
+            "latency_ms": (ai_result or {}).get("latency_ms"),
+            "request_id": (ai_result or {}).get("request_id"),
+            "evidence_strength_noul": p_ai_noul,
+            "outcome_score_norm": round(p_ai_score_norm, 3) if p_ai_score_norm is not None else None,
+            "critical_gap": ai_critical_gap,
+            "critical_gap_label": gap_labels.get(ai_critical_gap or "", ""),
+            "critical_gap_confidence": round(ai_gap_confidence, 3) if ai_gap_confidence is not None else None,
+            "error": (ai_result or {}).get("error"),
+        },
+        "dossier_markdown": dossier_md,
+    }
+
+
+def build_evidence_dossier(
+    *,
+    inp: DisputeInput,
+    spec: ReasonCodeSpec,
+    rules: RuleAssessment,
+    verdict_label: str,
+    p_win: float,
+    ev_net: float,
+    action_items: list[str],
+    ai_gap_text: str,
+) -> str:
+    """Generate a copy-ready Markdown dispute evidence dossier mapped to Stripe & Shopify fields."""
+    lines = [
+        f"# Chargeback Evidence Dossier — {spec.label} ({spec.visa_mc_codes})",
+        "",
+        f"- **Platform:** {inp.platform.capitalize()}",
+        f"- **Dispute Amount:** {inp.amount:.2f} {inp.currency}",
+        f"- **Days to Deadline:** {inp.days_to_deadline}",
+        f"- **ChargeGate Pre-Check Verdict:** {verdict_label}",
+        f"- **Calibrated Win Probability P(win):** {round(p_win * 100, 1)}% | **Expected Net EV:** {ev_net:+.2f} {inp.currency}",
+        f"- **Visa CE 3.0 Eligible:** {'YES (2+ prior undisputed charges 120–365d + 2 matching elements)' if rules.ce3_qualified else 'No'}",
+        "",
+        "## 1. Evidence Completeness Checklist (Stripe API Field Mapping)",
+        "",
+        "| Check | Status | Stripe `evidence.*` Field | Notes |",
+        "| --- | --- | --- | --- |",
+    ]
+    for c in rules.checks:
+        icon = {"pass": "PASS", "warn": "WARN", "missing": "MISSING"}[c.status]
+        lines.append(f"| {c.label} | {icon} | `{c.stripe_field}` | {c.detail} |")
+
+    lines.extend([
+        "",
+        "## 2. Recommended Merchant Actions Before Submission",
+        "",
+    ])
+    for idx, act in enumerate(action_items, 1):
+        lines.append(f"{idx}. {act}")
+    if ai_gap_text:
+        lines.append(f"- *EU-TEE Semantic Rubric Note:* {ai_gap_text}")
+
+    lines.extend([
+        "",
+        "## 3. Ready-to-Paste Rebuttal Summary (`uncategorized_text`)",
+        "",
+        f"Merchant respectfully contests this {spec.label} ({spec.visa_mc_codes}) dispute for {inp.amount:.2f} {inp.currency}.",
+        f"Verification flags recorded: AVS match={'Yes' if inp.avs_match else 'No'}, CVV match={'Yes' if inp.cvv_match else 'No'}, "
+        f"3DS={'Yes' if inp.three_ds_authenticated else 'No'}, Policy disclosed at checkout={'Yes' if inp.policy_disclosed else 'No'}, "
+        f"Carrier delivered={'Yes' if inp.tracking_delivered else 'No'}, Shipping address verified={'Yes' if inp.address_match else 'No'}.",
+    ])
+    if rules.ce3_qualified:
+        lines.append(
+            f"Visa Compelling Evidence 3.0 applies: {inp.ce3_prior_tx_count} undisputed prior transactions "
+            f"(120–365 days prior) share {inp.ce3_matching_elements} matching core elements with this transaction."
+        )
+
+    if inp.usage_and_tracking.strip():
+        lines.extend([
+            "",
+            "### Fulfillment / Access & Activity Logs (`access_activity_log` / `shipping_documentation`)",
+            inp.usage_and_tracking.strip(),
+        ])
+
+    if inp.support_chat.strip():
+        lines.extend([
+            "",
+            "### Customer Communication (`customer_communication`)",
+            inp.support_chat.strip(),
+        ])
+
+    lines.extend([
+        "",
+        "---",
+        "*Prepared with ChargeGate (chargegate.app.mintapis.com) — decision-support dossier for human merchant review before submission to Stripe / Shopify Payments.*",
+    ])
+    return "\n".join(lines)

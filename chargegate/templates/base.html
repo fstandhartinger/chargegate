@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page_title }}</title>
+  <meta name="description" content="{{ meta_description }}">
+  <link rel="canonical" href="{{ canonical_url }}">
+  <meta property="og:title" content="{{ page_title }}">
+  <meta property="og:description" content="{{ meta_description }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ canonical_url }}">
+  <meta property="og:site_name" content="{{ app_name }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ page_title }}">
+  <meta name="twitter:description" content="{{ meta_description }}">
+  <link rel="stylesheet" href="/static/styles.css">
+  {% for block in json_ld_blocks %}
+  <script type="application/ld+json">{{ block | safe }}</script>
+  {% endfor %}
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">CG</span>
+        <span>ChargeGate</span>
+      </a>
+      <nav id="navLinks" class="nav-links" aria-label="Main navigation">
+        <a href="/#checker" class="{{ 'active' if current_path == '/' else '' }}">Free Checker</a>
+        <a href="/chargeflow-alternative" class="{{ 'active' if current_path == '/chargeflow-alternative' else '' }}">vs. Chargeflow</a>
+        <a href="/stripe-smart-disputes-alternative" class="{{ 'active' if current_path == '/stripe-smart-disputes-alternative' else '' }}">vs. Stripe Smart</a>
+        <a href="/stripe-dispute-evidence-checklist" class="{{ 'active' if current_path == '/stripe-dispute-evidence-checklist' else '' }}">Checklist</a>
+        <a href="/chargeback-win-probability-calculator" class="{{ 'active' if current_path == '/chargeback-win-probability-calculator' else '' }}">EV Calculator</a>
+        <a href="/pricing" class="{{ 'active' if current_path == '/pricing' else '' }}">Pricing</a>
+      </nav>
+      <div class="header-cta">
+        <button type="button" class="btn btn-primary btn-sm" data-checkout-plan="starter">€59/mo Flatrate</button>
+        <button type="button" id="navToggle" class="nav-toggle" aria-label="Toggle menu" aria-expanded="false">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:#fff;font-weight:800;font-size:1rem;">
+            <span style="display:inline-flex;width:24px;height:24px;border-radius:6px;background:#1d4ed8;align-items:center;justify-content:center;font-size:0.74rem;">CG</span>
+            ChargeGate
+          </div>
+          <p style="margin:0 0 8px;color:#94a3b8;max-width:320px;">
+            Chargeback evidence completeness, Visa CE 3.0 &amp; calibrated win-probability pre-check gate for Stripe and Shopify merchants. 0% success fee. EU-TEE zero-retention processing.
+          </p>
+          <p style="margin:0;font-size:0.78rem;color:#64748b;">
+            Decision-support software with human merchant review before submission. Not legal advice.
+          </p>
+        </div>
+        <div>
+          <h4>Comparisons &amp; Guides</h4>
+          <ul>
+            <li><a href="/chargeflow-alternative">Chargeflow Alternative (25% vs. €59)</a></li>
+            <li><a href="/stripe-smart-disputes-alternative">Stripe Smart Disputes Alternative (30%)</a></li>
+            <li><a href="/stripe-dispute-evidence-checklist">Stripe Dispute Evidence Checklist</a></li>
+            <li><a href="/chargeback-win-probability-calculator">Win Probability &amp; EV Calculator</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Product</h4>
+          <ul>
+            <li><a href="/#checker">Free Evidence Checker</a></li>
+            <li><a href="/pricing">Flat-Rate Pricing</a></li>
+            <li><a href="/integrations">Stripe &amp; Shopify Webhooks</a></li>
+            <li><a href="/healthz">Service Health JSON</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Legal &amp; Trust (EU)</h4>
+          <ul>
+            <li><a href="/impressum">Impressum (Imprint)</a></li>
+            <li><a href="/privacy">Privacy Policy (Zero-Retention)</a></li>
+            <li><a href="/terms">Terms of Service (AGB)</a></li>
+            <li><a href="/dpa">DPA / AVV (GDPR Art. 28)</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG · Passau, Germany · VAT ID DE296812612</span>
+        <span>Powered by EU-TEE <a href="https://decisionmodels.io" rel="noopener" style="color:#cbd5e1;">Decision Models</a> (<span class="mono-code" style="background:#1e293b;color:#e2e8f0;">reax-1.5</span>, Jev-compatible API)</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

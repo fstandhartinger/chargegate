@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-band">
+  <div class="container">
+    <div class="eyebrow">0% Commission · Cancel Anytime · GDPR Art. 28 DPA Included</div>
+    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;">
+      Flat-Rate Pricing — Keep 100% of Every Dispute You Win
+    </h1>
+    <p class="hero-sub">
+      No 25–30% success fee. No per-alert surcharges. Start with 3 free checks/day without login, or subscribe in 1 click via Stripe Checkout.
+    </p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="pricing-grid">
+      <div class="price-card">
+        <div>
+          <h2 style="margin:0;font-size:1.25rem;">Free Pre-Check</h2>
+          <div class="price-amount">€0 <span class="price-unit">/ no login</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">Evaluate live cases before paying anything.</p>
+          <ul class="feature-list">
+            <li>3 dispute evidence checks per 24h</li>
+            <li>All 6 Stripe &amp; Shopify reason codes</li>
+            <li>Visa CE 3.0 deterministic verification</li>
+            <li>Live EU-TEE <span class="mono-code">reax-1.5</span> + optional POD photo</li>
+            <li>Copy / Markdown / PDF evidence dossier</li>
+          </ul>
+        </div>
+        <a href="/#checker" class="btn btn-outline btn-block">Open Free Checker</a>
+      </div>
+
+      <div class="price-card featured">
+        <div>
+          <div class="eyebrow" style="margin-bottom:8px;">Best Value · Breaks Even at ~2 Disputes/mo</div>
+          <h2 style="margin:0;font-size:1.25rem;">Starter Flatrate</h2>
+          <div class="price-amount">€59 <span class="price-unit">/ month net (+ VAT)</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">For SaaS founders &amp; DTC stores with 5–200 disputes/month.</p>
+          <ul class="feature-list">
+            <li><strong>0% success fee</strong> on all recovered revenue</li>
+            <li>Up to <strong>200 dispute pre-checks / month</strong></li>
+            <li>Instant API key + Stripe &amp; Shopify webhook endpoint</li>
+            <li>EU-TEE zero-retention processing (<span class="mono-code">reax-1.5</span>)</li>
+            <li>Text + multimodal POD delivery photo scoring</li>
+            <li>GDPR Art. 28 DPA/AVV included</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" data-checkout-plan="starter">Subscribe €59/mo via Stripe →</button>
+      </div>
+
+      <div class="price-card">
+        <div>
+          <h2 style="margin:0;font-size:1.25rem;">Agency / Multi-Store</h2>
+          <div class="price-amount">€149 <span class="price-unit">/ month net (+ VAT)</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">For multi-brand operators, agencies &amp; payment ops teams.</p>
+          <ul class="feature-list">
+            <li><strong>0% success fee</strong> across unlimited stores</li>
+            <li>Up to <strong>1,000 dispute pre-checks / month</strong></li>
+            <li>Multi-store Stripe &amp; Shopify webhook API</li>
+            <li>EU-TEE zero-retention + multimodal POD scoring</li>
+            <li>GDPR Art. 28 DPA/AVV included</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-dark btn-block" data-checkout-plan="agency">Subscribe €149/mo via Stripe →</button>
+      </div>
+    </div>
+
+    <p class="source-note" style="margin-top:18px;">
+      B2B pricing in EUR net plus applicable VAT (EU reverse-charge VAT ID supported directly inside Stripe Checkout). Cancel or download invoices anytime via Stripe's self-service billing portal.
+    </p>
+  </div>
+</section>
+{% endblock %}

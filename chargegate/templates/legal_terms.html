@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="section">
+  <div class="container prose">
+    <h1>Terms of Service (AGB)</h1>
+    <p><em>Last updated: 28 December 2026 · B2B Offer (Unternehmer i.S.d. § 14 BGB)</em></p>
+
+    <h2>1. Scope &amp; Provider</h2>
+    <p>
+      These Terms govern your use of ChargeGate, operated by productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG, Reichenberger Str. 2, 94036 Passau, Germany. ChargeGate is offered exclusively to business customers (merchants, agencies, and SaaS operators).
+    </p>
+
+    <h2>2. Service Description &amp; Human Final Review</h2>
+    <p>
+      ChargeGate provides deterministic card-network evidence checks, EU-TEE probabilistic win-readiness estimates (<span class="mono-code">reax-1.5</span>), Expected Value calculations, and exportable dispute dossiers. ChargeGate is a <strong>decision-support tool</strong>; it does not provide legal advice, does not guarantee issuer dispute outcomes, and does not automatically submit disputes without your human review and action.
+    </p>
+
+    <h2>3. Pricing, Billing &amp; Cancellation</h2>
+    <ul>
+      <li><strong>Free Tier:</strong> Up to 3 pre-checks per 24 hours without registration, provided as-is.</li>
+      <li><strong>Starter (€59/month net + VAT):</strong> 0% success commission, up to 200 dispute pre-checks per billing month, webhook API access.</li>
+      <li><strong>Agency / Multi-Store (€149/month net + VAT):</strong> 0% success commission, up to 1,000 dispute pre-checks per billing month across multiple stores.</li>
+      <li>Subscriptions renew monthly and may be canceled at any time before the next renewal period via the Stripe Billing Portal or by email to <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.</li>
+    </ul>
+
+    <h2>4. Merchant Data Obligations</h2>
+    <p>
+      Never submit full payment card numbers (PAN), CVV/CVC codes, or unnecessary sensitive personal data. You warrant that you have a lawful basis to process any customer support excerpts or delivery records checked via ChargeGate. A GDPR Art. 28 Data Processing Agreement (<a href="/dpa">DPA/AVV</a>) applies to paid plans.
+    </p>
+
+    <h2>5. Liability &amp; Governing Law</h2>
+    <p>
+      We are liable without limitation for intent, gross negligence, and injury to life, body, or health. For slight negligence, liability is limited to breach of essential contractual duties (Kardinalpflichten) and foreseeable typical damages. German law applies (excluding UN CISG); place of jurisdiction for merchants is Passau, Germany.
+    </p>
+  </div>
+</section>
+{% endblock %}

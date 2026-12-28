@@ -1,0 +1,451 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-band" id="checker">
+  <div class="container">
+    <div class="eyebrow">
+      <span>EU-TEE Zero-Retention (reax-1.5)</span> · <span>0% Success Fee</span> · <span>Stripe &amp; Shopify</span>
+    </div>
+    <div class="hero-head">
+      <div>
+        <h1>Stop paying 25–30% to win your own chargebacks.</h1>
+        <p class="hero-sub">
+          Pre-check Stripe &amp; Shopify dispute evidence in seconds. Deterministic card-network &amp; Visa CE 3.0 rules plus calibrated EU-TEE win probability and Expected Value (EV) routing — <strong>€59/month flat, 0% commission</strong>.
+        </p>
+        <div class="hero-proof-strip">
+          <span>vs. <strong>Stripe Smart Disputes 30%</strong></span>
+          <span>vs. <strong>Chargeflow 25% + $29/alert</strong></span>
+          <span>vs. <strong>Disputifier 20%</strong> (cap $250)</span>
+          <span><strong>3 free checks/day</strong> — no signup</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="workspace-grid">
+      <!-- Left: Free Live Checker Form -->
+      <div class="card">
+        <div class="card-title-row">
+          <h2 class="card-title">Free Dispute Evidence Checker &amp; EV Gate</h2>
+          <span id="quotaPill" class="quota-pill">Free checks left today: {{ free_remaining }} / {{ free_limit }}</span>
+        </div>
+
+        <div class="sample-bar" aria-label="Load realistic sample disputes">
+          {% for key, s in sample_cases.items() %}
+          <button type="button" class="sample-chip" data-sample="{{ key }}">
+            <span class="sc-title">{{ s.title }}</span>
+            <span class="sc-badge">{{ s.badge }}</span>
+          </button>
+          {% endfor %}
+        </div>
+
+        <script id="sampleCasesData" type="application/json">{{ sample_cases_json | safe }}</script>
+
+        <form id="checkerForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label for="platform">Platform</label>
+              <select id="platform" name="platform">
+                <option value="stripe">Stripe</option>
+                <option value="shopify">Shopify Payments</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="reason_code">Dispute Reason Code</label>
+              <select id="reason_code" name="reason_code">
+                {% for code, spec in reason_specs.items() %}
+                <option value="{{ code }}">{{ spec.label }} ({{ spec.visa_mc_codes }})</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="amount">Dispute Amount</label>
+              <input id="amount" name="amount" type="number" min="1" max="250000" step="0.01" value="289" required>
+            </div>
+            <div class="field">
+              <label for="currency">Currency</label>
+              <select id="currency" name="currency">
+                <option value="EUR">EUR (€)</option>
+                <option value="USD">USD ($)</option>
+                <option value="GBP">GBP (£)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="days_to_deadline">Days Left to Submit</label>
+              <input id="days_to_deadline" name="days_to_deadline" type="number" min="0" max="120" value="11" required>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="dispute_fee">Dispute Received Fee (sunk)</label>
+              <input id="dispute_fee" name="dispute_fee" type="number" min="0" max="500" step="1" value="15">
+            </div>
+            <div class="field">
+              <label for="counter_fee">Countered Fee (if lost)</label>
+              <input id="counter_fee" name="counter_fee" type="number" min="0" max="500" step="1" value="0">
+            </div>
+            <div class="field">
+              <label for="ops_cost">Internal Ops Time Cost</label>
+              <input id="ops_cost" name="ops_cost" type="number" min="0" max="1000" step="1" value="15">
+            </div>
+          </div>
+
+          <div class="checks-grid" aria-label="Hard card-network signals">
+            <label class="check-opt"><input type="checkbox" id="avs_match" checked> AVS address match</label>
+            <label class="check-opt"><input type="checkbox" id="cvv_match" checked> CVV security code match</label>
+            <label class="check-opt"><input type="checkbox" id="three_ds_authenticated"> 3D Secure (3DS) authenticated</label>
+            <label class="check-opt"><input type="checkbox" id="policy_disclosed" checked> Refund/cancel policy disclosed</label>
+            <label class="check-opt"><input type="checkbox" id="tracking_delivered"> Carrier tracking = Delivered</label>
+            <label class="check-opt"><input type="checkbox" id="address_match" checked> Shipping address verified</label>
+          </div>
+
+          <div id="ce3Box" class="ce3-box">
+            <div class="ce3-title">Visa Compelling Evidence 3.0 (CE 3.0 — Fraudulent 10.4)</div>
+            <div class="form-grid">
+              <div class="field" style="margin-bottom:0;">
+                <label for="ce3_prior_tx_count">Undisputed prior charges (120–365d)</label>
+                <input id="ce3_prior_tx_count" type="number" min="0" max="50" value="2">
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <label for="ce3_matching_elements">Matching elements (IP, device, account, addr)</label>
+                <input id="ce3_matching_elements" type="number" min="0" max="6" value="2">
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="support_chat">Support Chat / Email Thread (processed in EU-TEE, zero retention)</label>
+            <textarea id="support_chat" placeholder="Paste customer support messages or cancellation emails..."></textarea>
+          </div>
+
+          <div class="field">
+            <label for="usage_and_tracking">Usage / Login Logs or Carrier Tracking Timeline</label>
+            <textarea id="usage_and_tracking" placeholder="Paste login timestamps, IP addresses, tracking status, or delivery notes..."></textarea>
+          </div>
+
+          <div class="pod-upload-row">
+            <span id="podStatus">Optional: PNG/JPEG/WebP POD photo (&le;4 MB, EU-TEE multimodal)</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <label for="podFile" class="btn btn-outline btn-sm" style="margin:0;">Attach POD Photo</label>
+              <input id="podFile" type="file" accept="image/png,image/jpeg,image/webp" style="display:none;">
+              <button type="button" id="podClear" class="btn btn-outline btn-sm" style="display:none;">Clear</button>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" id="runCheckBtn" class="btn btn-primary btn-lg" style="flex:1 1 240px;">
+              Check Evidence &amp; Win Probability →
+            </button>
+          </div>
+
+          <details style="margin-top:10px;font-size:0.8rem;color:var(--muted);">
+            <summary style="cursor:pointer;">Already subscribed? Enter your ChargeGate API key for unlimited checks</summary>
+            <div style="margin-top:8px;">
+              <input id="proApiKeyInput" type="text" class="masked-key" name="chargegate-api-key"
+                     placeholder="cg_live_..." autocomplete="off" autocapitalize="off" autocorrect="off"
+                     spellcheck="false" data-form-type="other" data-1p-ignore data-lpignore="true" data-bwignore
+                     style="width:100%;padding:7px 10px;border:1px solid var(--border-strong);border-radius:6px;">
+            </div>
+          </details>
+        </form>
+      </div>
+
+      <!-- Right: Live Verdict, EV & Dossier Output -->
+      <div class="card" id="resultPanel">
+        <div class="card-title-row">
+          <h2 class="card-title">Evidence Gate Verdict &amp; Export Dossier</h2>
+          <span class="quota-pill">Human-in-the-loop · Zero retention</span>
+        </div>
+
+        <div id="resultError" class="alert-box alert-error" style="display:none;"></div>
+
+        <div id="resultEmpty">
+          <div class="verdict-banner neutral">
+            <div style="font-weight:700;margin-bottom:4px;">Ready in 1 click — no login required</div>
+            <p class="verdict-reason" style="color:var(--ink-2);">
+              A realistic SaaS Visa CE 3.0 case is pre-loaded on the left (or switch between all 3 presets above). Click <strong>Check Evidence &amp; Win Probability</strong> to run deterministic card-network checks + live EU-TEE <span class="mono-code">reax-1.5</span> scoring.
+            </p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">Win Probability</div>
+              <div class="kpi-val">P(win)</div>
+              <div class="kpi-sub">Calibrated EU-TEE</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Expected Net EV</div>
+              <div class="kpi-val">€ / $</div>
+              <div class="kpi-sub">vs. counter fee + ops</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Stripe Fields</div>
+              <div class="kpi-val">Mapped</div>
+              <div class="kpi-sub">Copy / MD / PDF</div>
+            </div>
+          </div>
+          <div class="fee-saved-strip">
+            <strong>Why merchants switch from 25–30% commission tools:</strong> At 20 won €150 disputes/month, a 25% commission costs <strong>€750/month</strong> and Stripe Smart Disputes (30%) costs <strong>€900/month</strong>. ChargeGate is <strong>€59/month flat</strong>.
+          </div>
+          <div class="upgrade-inline">
+            <div>
+              <strong>Automate every Stripe &amp; Shopify dispute pre-check</strong>
+              <p>€59/month net flat · 0% success fee · up to 200 disputes/month · webhook API</p>
+            </div>
+            <button type="button" class="btn btn-primary" data-checkout-plan="starter">Start €59/mo Flatrate →</button>
+          </div>
+        </div>
+
+        <div id="resultContent" style="display:none;">
+          <div id="resVerdictBanner" class="verdict-banner">
+            <span id="resVerdictTag" class="verdict-tag"></span>
+            <p id="resVerdictReason" class="verdict-reason"></p>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">Calibrated P(win)</div>
+              <div id="resPwin" class="kpi-val">—</div>
+              <div id="resBreakeven" class="kpi-sub">Break-even: —</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Expected Net EV</div>
+              <div id="resEvNet" class="kpi-val">—</div>
+              <div id="resRecovery" class="kpi-sub">Gross exp: —</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Rule Completeness</div>
+              <div id="resComplete" class="kpi-val">—</div>
+              <div id="resCe3" class="kpi-sub">—</div>
+            </div>
+          </div>
+
+          <div id="resFeeStrip" class="fee-saved-strip"></div>
+          <div id="resAiMeta" class="ai-meta-bar"></div>
+
+          <h3 style="margin:0 0 8px;font-size:0.9rem;">Card-Network &amp; Stripe Field Checklist</h3>
+          <ul id="resChecklist" class="checklist-list"></ul>
+
+          <h3 style="margin:0 0 6px;font-size:0.9rem;">Next Actions Before Submitting</h3>
+          <ol id="resActions" style="margin:0 0 14px;padding-left:18px;font-size:0.84rem;color:var(--ink-2);"></ol>
+
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="font-size:0.88rem;">Ready-to-Submit Evidence Dossier</strong>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="copyDossierBtn" class="btn btn-outline btn-sm">Copy Markdown</button>
+              <button type="button" id="downloadDossierBtn" class="btn btn-outline btn-sm">Download .md</button>
+              <button type="button" id="printDossierBtn" class="btn btn-outline btn-sm">Print / Save PDF</button>
+            </div>
+          </div>
+          <textarea id="resDossier" class="dossier-box" readonly aria-label="Exportable Markdown evidence dossier"></textarea>
+
+          <div class="upgrade-inline">
+            <div>
+              <strong>Keep 100% of every dispute you win</strong>
+              <p>Connect Stripe &amp; Shopify webhooks · 200 disputes/mo · €59/mo flat (0% fee)</p>
+            </div>
+            <button type="button" class="btn btn-primary" data-checkout-plan="starter">Upgrade via Stripe →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Interactive Commission Savings Calculator -->
+<section class="section section-alt" id="savings">
+  <div class="container">
+    <h2>Flat €59/month vs. 20–30% chargeback commissions</h2>
+    <p class="section-lead">
+      Move the sliders to match your monthly Stripe or Shopify dispute volume. Compare ChargeGate's flat rate against verified public pricing of leading chargeback tools (checked December 2026).
+    </p>
+    <div class="calc-grid">
+      <div class="card">
+        <div class="slider-field">
+          <div class="slider-head">
+            <label for="calcDisputes">Monthly Disputes</label>
+            <span id="calcDisputesVal">30 disputes/mo</span>
+          </div>
+          <input id="calcDisputes" type="range" min="5" max="200" step="5" value="30">
+        </div>
+        <div class="slider-field">
+          <div class="slider-head">
+            <label for="calcAmount">Average Dispute Amount (€)</label>
+            <span id="calcAmountVal">€150</span>
+          </div>
+          <input id="calcAmount" type="range" min="40" max="800" step="10" value="150">
+        </div>
+        <div class="slider-field" style="margin-bottom:8px;">
+          <div class="slider-head">
+            <label for="calcWinRate">Estimated Win Rate</label>
+            <span id="calcWinRateVal">65% (20 won/mo)</span>
+          </div>
+          <input id="calcWinRate" type="range" min="30" max="85" step="5" value="65">
+        </div>
+        <div class="alert-box alert-ok" style="margin-top:14px;margin-bottom:0;">
+          <strong>Estimated savings vs. Chargeflow (25%):</strong> <span id="calcSaveCfMo">€691/mo</span> (<strong id="calcSaveCfYr">€8,292/year</strong>)<br>
+          <span style="font-size:0.82rem;">vs. Stripe Smart Disputes (30%): <strong id="calcSaveStripeMo">€841/mo</strong> saved.</span>
+        </div>
+      </div>
+
+      <div>
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Pricing Model (Public, Dec 2026)</th>
+              <th class="num">Est. Monthly</th>
+              <th class="num">Est. Yearly</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="highlight-row">
+              <td>ChargeGate</td>
+              <td>€59/mo flat (0% fee, &le;200/mo)</td>
+              <td class="num" id="calcCgMo">€59/mo</td>
+              <td class="num" id="calcCgYr">€708/yr</td>
+            </tr>
+            <tr>
+              <td><a href="/stripe-smart-disputes-alternative">Stripe Smart Disputes</a></td>
+              <td>30% of won dispute amount</td>
+              <td class="num" id="calcStripeMo">€900/mo</td>
+              <td class="num" id="calcStripeYr">€10,800/yr</td>
+            </tr>
+            <tr>
+              <td><a href="/chargeflow-alternative">Chargeflow</a></td>
+              <td>25% of won amount + $29/alert</td>
+              <td class="num" id="calcCfMo">€750/mo</td>
+              <td class="num" id="calcCfYr">€9,000/yr</td>
+            </tr>
+            <tr>
+              <td>Disputifier</td>
+              <td>20% of won amount (capped $250)</td>
+              <td class="num" id="calcDispMo">€600/mo</td>
+              <td class="num" id="calcDispYr">€7,200/yr</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="source-note">
+          Sources (verified Dec 27, 2026): docs.stripe.com/disputes/smart-disputes (30% on won disputes), chargeflow.io/pricing (25% after $10k start allowance + $29/alert), disputifier.com/pricing (20% cap $250), chargeblast.com/pricing ($19 Visa / $29 Ethoca alert). Standard card-network dispute fees charged by your payment processor apply regardless of tool.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- How ChargeGate Works -->
+<section class="section">
+  <div class="container">
+    <h2>Deterministic card-network rules + calibrated EU-TEE judgment</h2>
+    <p class="section-lead">
+      Pure rule engines miss contradictions buried in support chats. Generic LLM prompts output uncalibrated guesses in US clouds. ChargeGate combines both cleanly in one fast EU-TEE call.
+    </p>
+    <div class="grid-3">
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:8px;">Step 1 · Rules &amp; CE 3.0</div>
+        <h3 style="margin:0 0 8px;font-size:1.05rem;">Hard Card-Network Verification</h3>
+        <p style="margin:0;font-size:0.9rem;color:var(--ink-2);">
+          Verifies AVS/CVV, 3DS, delivery timestamps, policy disclosure, deadline cutoffs, and Visa Compelling Evidence 3.0 (2+ prior undisputed charges 120–365 days prior with 2+ matching elements).
+        </p>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:8px;">Step 2 · EU-TEE reax-1.5</div>
+        <h3 style="margin:0 0 8px;font-size:1.05rem;">Unstructured Evidence &amp; POD Scoring</h3>
+        <p style="margin:0;font-size:0.9rem;color:var(--ink-2);">
+          Evaluates support threads, SaaS login logs, and optional Proof-of-Delivery photos via Decision Models <span class="mono-code">reax-1.5</span> in attested EU-TEE hardware — zero prompt or image retention.
+        </p>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:8px;">Step 3 · EV Gate &amp; Export</div>
+        <h3 style="margin:0 0 8px;font-size:1.05rem;">Submit, Collect More, or Accept</h3>
+        <p style="margin:0;font-size:0.9rem;color:var(--ink-2);">
+          Turns calibrated P(win) into an explicit Expected Value decision and generates a copy-ready Markdown/PDF dossier mapped to exact Stripe API <span class="mono-code">evidence.*</span> and Shopify fields.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Pricing -->
+<section class="section section-alt" id="pricing">
+  <div class="container">
+    <h2>Simple flat-rate pricing. Keep 100% of every won dispute.</h2>
+    <p class="section-lead">No percentage cuts, no per-alert surcharges, no annual lock-in. Cancel anytime in Stripe's self-serve billing portal.</p>
+    <div class="pricing-grid">
+      <div class="price-card">
+        <div>
+          <h3 style="margin:0;">Free Pre-Check</h3>
+          <div class="price-amount">€0 <span class="price-unit">/ forever</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">Try the full EU-TEE checker without signup.</p>
+          <ul class="feature-list">
+            <li>3 dispute pre-checks per day</li>
+            <li>All 6 Stripe/Shopify reason codes + Visa CE 3.0</li>
+            <li>Live EU-TEE <span class="mono-code">reax-1.5</span> + POD photo check</li>
+            <li>Expected Value (EV) &amp; Markdown/PDF dossier</li>
+          </ul>
+        </div>
+        <a href="/#checker" class="btn btn-outline btn-block">Use Free Checker Above</a>
+      </div>
+
+      <div class="price-card featured">
+        <div>
+          <div class="eyebrow" style="margin-bottom:8px;">Most Popular · 0% Commission</div>
+          <h3 style="margin:0;">Starter Flatrate</h3>
+          <div class="price-amount">€59 <span class="price-unit">/ month net</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">Breaks even after ~2 won €120 disputes vs. 25% fee.</p>
+          <ul class="feature-list">
+            <li><strong>0% success fee</strong> on all recovered revenue</li>
+            <li>Up to <strong>200 dispute pre-checks / month</strong></li>
+            <li>Stripe &amp; Shopify webhook API + API key</li>
+            <li>Text + POD photo EU-TEE zero-retention scoring</li>
+            <li>GDPR Art. 28 DPA/AVV included</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" data-checkout-plan="starter">Subscribe €59/mo via Stripe →</button>
+      </div>
+
+      <div class="price-card">
+        <div>
+          <h3 style="margin:0;">Agency / Multi-Store</h3>
+          <div class="price-amount">€149 <span class="price-unit">/ month net</span></div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">For multi-brand DTC operators &amp; payment ops teams.</p>
+          <ul class="feature-list">
+            <li><strong>0% success fee</strong> across unlimited stores</li>
+            <li>Up to <strong>1,000 dispute pre-checks / month</strong></li>
+            <li>Multi-store Stripe &amp; Shopify webhook routing</li>
+            <li>EU-TEE zero-retention + POD multimodal checks</li>
+            <li>GDPR Art. 28 DPA/AVV included</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-dark btn-block" data-checkout-plan="agency">Subscribe €149/mo via Stripe →</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section class="section">
+  <div class="container">
+    <h2>Frequently asked questions</h2>
+    <div class="faq-list">
+      <details class="faq-item" open>
+        <summary>How is ChargeGate different from Chargeflow or Stripe Smart Disputes?</summary>
+        <p>Stripe Smart Disputes takes 30% of every won dispute and only sees data already inside Stripe. Chargeflow takes 25% of recovered revenue plus $29 per alert. ChargeGate charges a flat €59/month (0% success fee), checks external support chats, SaaS login logs, Visa CE 3.0 eligibility, and carrier POD photos before submission, and keeps final submission in your hands.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Are customer support chats or POD photos stored?</summary>
+        <p>No. ChargeGate enforces strict zero retention: dispute texts, logs, and optional POD photos are processed in-memory and evaluated by Decision Models <span class="mono-code">reax-1.5</span> on EU-hosted attested TEE infrastructure without storing customer content on disk or in logs.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Does ChargeGate auto-submit disputes without human review?</summary>
+        <p>No. ChargeGate is a merchant decision-support pre-check gate. You review the calibrated win probability, EV math, and exported Stripe/Shopify evidence dossier, then submit or accept inside Stripe Dashboard or Shopify Admin.</p>
+      </details>
+      <details class="faq-item">
+        <summary>How do I connect Stripe or Shopify webhooks after subscribing?</summary>
+        <p>Immediately after Stripe Checkout completes, ChargeGate issues your <span class="mono-code">cg_live_...</span> API key. Point your Stripe <span class="mono-code">charge.dispute.created</span> webhook or internal automation at <span class="mono-code">POST /api/webhooks/dispute</span> — see our <a href="/integrations">Integrations Guide</a>.</p>
+      </details>
+    </div>
+  </div>
+</section>
+{% endblock %}

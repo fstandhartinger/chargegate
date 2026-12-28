@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-band">
+  <div class="container">
+    <div class="eyebrow">Stripe Smart Disputes Comparison (Dec 2026) · 30% Fee vs. €59/mo Flat</div>
+    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;max-width:840px;">
+      Stripe Smart Disputes Alternative: Flat-Rate Pre-Check vs. 30% Fee &amp; Full Evidence Control
+    </h1>
+    <p class="hero-sub">
+      Stripe Smart Disputes charges <strong>30% of every won dispute</strong> and only uses data already inside Stripe. ChargeGate scores your external support chats, SaaS login logs, Visa CE 3.0 history, and POD photos for <strong>€59/month flat (0% commission)</strong>.
+    </p>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;">
+      <a href="/#checker" class="btn btn-primary btn-lg">Run Free Stripe Evidence Check →</a>
+      <button type="button" class="btn btn-dark btn-lg" data-checkout-plan="starter">Get €59/mo Flatrate</button>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <h2>Side-by-Side: ChargeGate vs. Stripe Smart Disputes</h2>
+    <table class="compare-table" style="margin-bottom:14px;">
+      <thead>
+        <tr>
+          <th>Dimension</th>
+          <th>ChargeGate (Flatrate Pre-Check)</th>
+          <th>Stripe Smart Disputes (Official Docs, Dec 2026)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="highlight-row">
+          <td>Fee on Won Disputes</td>
+          <td><strong>0% commission</strong> (€59/mo flat up to 200 disputes/mo)</td>
+          <td><strong>30% of the won dispute amount</strong> (+ standard dispute fee)</td>
+        </tr>
+        <tr>
+          <td>External Helpdesk &amp; Usage Logs</td>
+          <td>Evaluates Zendesk/Gorgias/email threads, SaaS login IPs &amp; POD photos</td>
+          <td>Uses only data present in Stripe at generation time</td>
+        </tr>
+        <tr>
+          <td>Break-Even Economics (e.g. €300 dispute)</td>
+          <td>€0 extra fee on win (flat €59/mo)</td>
+          <td>€90 fee on a single won €300 dispute</td>
+        </tr>
+        <tr>
+          <td>Human-in-the-Loop Control</td>
+          <td>Pre-check verdict (`SUBMIT` / `COLLECT MORE` / `ACCEPT`) + Stripe field export</td>
+          <td>Auto-generated &amp; submitted; completeness responsibility stays with merchant</td>
+        </tr>
+        <tr>
+          <td>Shopify &amp; Multi-Store Support</td>
+          <td>Supports both Stripe and Shopify Payments via UI &amp; webhook API</td>
+          <td>Stripe accounts only</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="source-note">
+      Primary source (verified Dec 27, 2026): <a href="https://docs.stripe.com/disputes/smart-disputes" rel="noopener noreferrer" target="_blank">docs.stripe.com/disputes/smart-disputes</a> &amp; <a href="https://docs.stripe.com/disputes/how-disputes-work" rel="noopener noreferrer" target="_blank">docs.stripe.com/disputes/how-disputes-work</a>.
+    </p>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container">
+    <h2>Calculate What 30% Stripe Smart Disputes Fees Cost You</h2>
+    <div class="calc-grid">
+      <div class="card">
+        <div class="slider-field">
+          <div class="slider-head"><label for="calcDisputes">Monthly Disputes</label><span id="calcDisputesVal">30 disputes/mo</span></div>
+          <input id="calcDisputes" type="range" min="5" max="200" step="5" value="30">
+        </div>
+        <div class="slider-field">
+          <div class="slider-head"><label for="calcAmount">Average Dispute Amount (€)</label><span id="calcAmountVal">€150</span></div>
+          <input id="calcAmount" type="range" min="40" max="800" step="10" value="150">
+        </div>
+        <div class="slider-field">
+          <div class="slider-head"><label for="calcWinRate">Estimated Win Rate</label><span id="calcWinRateVal">65%</span></div>
+          <input id="calcWinRate" type="range" min="30" max="85" step="5" value="65">
+        </div>
+        <div class="alert-box alert-ok" style="margin-bottom:0;">
+          <strong>Monthly savings vs. Stripe Smart Disputes (30%):</strong> <span id="calcSaveStripeMo">€841/mo</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;">Monthly Cost Breakdown</h3>
+        <p style="margin:0 0 10px;color:var(--ink-2);font-size:0.92rem;">
+          ChargeGate Flatrate: <strong id="calcCgMo">€59/mo</strong> (<span id="calcCgYr">€708/yr</span>)<br>
+          Stripe Smart Disputes (30%): <strong id="calcStripeMo">€900/mo</strong> (<span id="calcStripeYr">€10,800/yr</span>)<br>
+          Chargeflow (25%): <strong id="calcCfMo">€750/mo</strong> (<span id="calcCfYr">€9,000/yr</span>)
+        </p>
+        <p style="margin:0 0 14px;font-size:0.86rem;color:var(--muted);">
+          On a single €200 SaaS or e-commerce dispute, Stripe Smart Disputes takes €60 upon winning — more than an entire month of ChargeGate Starter.
+        </p>
+        <button type="button" class="btn btn-primary btn-block" data-checkout-plan="starter">Switch to €59/mo Flatrate →</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container prose">
+    <h2>Why Stripe Merchants Pair Stripe Webhooks with ChargeGate</h2>
+    <p>
+      Stripe's own dispute API is excellent — what costs merchants money is either submitting weak evidence manually or giving away 30% of every won chargeback to Smart Disputes. With ChargeGate, you wire <span class="mono-code">charge.dispute.created</span> to <span class="mono-code">POST /api/webhooks/dispute</span> (or paste your case in the UI), verify Visa CE 3.0 + support chats + usage logs in EU-TEE <span class="mono-code">reax-1.5</span>, and submit a complete, field-mapped dossier directly in Stripe — keeping 100% of what you recover.
+    </p>
+    <p><a href="/stripe-dispute-evidence-checklist">View the full Stripe Dispute Evidence Checklist by Reason Code →</a></p>
+  </div>
+</section>
+{% endblock %}

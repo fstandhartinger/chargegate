@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-band">
+  <div class="container">
+    <div class="eyebrow">2026 Reference Guide · Stripe API &amp; Shopify Payments Field Mapping</div>
+    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;max-width:860px;">
+      Stripe &amp; Shopify Dispute Evidence Checklist by Reason Code
+    </h1>
+    <p class="hero-sub">
+      Exact issuer representment criteria for <strong>Visa CE 3.0</strong>, <strong>Product Not Received (PNR)</strong>, <strong>Subscription Canceled</strong>, and <strong>Product Unacceptable</strong> — mapped directly to Stripe API <span class="mono-code">evidence.*</span> fields.
+    </p>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;">
+      <a href="/#checker" class="btn btn-primary btn-lg">Score Your Evidence Automatically (Free) →</a>
+      <a href="/chargeback-win-probability-calculator" class="btn btn-outline btn-lg">Open EV Break-Even Calculator</a>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <h2>Reason-Code Evidence Matrix (Stripe &amp; Shopify Payments)</h2>
+    <p class="section-lead">Card issuers evaluate evidence strictly against the filed reason code. Submitting irrelevant screenshots hurts clarity; missing a mandatory field triggers automatic loss.</p>
+
+    <div style="display:flex;flex-direction:column;gap:18px;">
+      {% for code, spec in reason_specs.items() %}
+      <div class="card" id="rc-{{ code }}">
+        <div class="card-title-row">
+          <div>
+            <h3 style="margin:0;font-size:1.15rem;">{{ spec.label }}</h3>
+            <span class="mono-code">{{ code }}</span> · <span style="font-size:0.84rem;color:var(--muted);">{{ spec.visa_mc_codes }}</span>
+          </div>
+          <a href="/#checker" class="btn btn-outline btn-sm">Pre-check this reason code →</a>
+        </div>
+        <p style="margin:0 0 12px;color:var(--ink-2);font-size:0.92rem;">{{ spec.summary }}</p>
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Required / High-Impact Evidence</th>
+              <th>Stripe API <span class="mono-code">evidence.*</span> Field</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for fkey, flabel, sfield in spec.primary_fields %}
+            <tr>
+              <td>{{ flabel }}</td>
+              <td><span class="mono-code">{{ sfield }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="section section-alt">
+  <div class="container prose">
+    <h2>Visa Compelling Evidence 3.0 (CE 3.0) Quick Verification Rules</h2>
+    <p>For <strong>Visa Reason Code 10.4 (Other Fraud — Card-Absent Environment)</strong>, merchants can shift liability back to the issuer if all three conditions hold:</p>
+    <ol>
+      <li><strong>Historical footprint:</strong> At least <strong>2 prior undisputed transactions</strong> settled with the same payment credential between <strong>120 and 365 calendar days</strong> before the disputed transaction date.</li>
+      <li><strong>Two matching core elements:</strong> At least <strong>2 data elements</strong> must match across both prior undisputed transactions AND the disputed transaction — chosen from Customer Account ID, IP Address, Shipping Address, or Device ID/Fingerprint (at least one must be IP address or Device ID).</li>
+      <li><strong>Consistent merchant description &amp; logs:</strong> Include transaction IDs, dates, amounts, and matching logs cleanly inside <span class="mono-code">uncategorized_text</span> / <span class="mono-code">access_activity_log</span>.</li>
+    </ol>
+
+    <div class="upgrade-inline" style="margin-top:24px;">
+      <div>
+        <strong>Don't guess if your dossier has hidden gaps</strong>
+        <p>ChargeGate checks Visa CE 3.0, support chat contradictions, and POD photos in EU-TEE — €59/mo flat (0% fee).</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/#checker" class="btn btn-outline" style="background:#fff;color:#0f172a;">Try 3 Free Checks</a>
+        <button type="button" class="btn btn-primary" data-checkout-plan="starter">Subscribe €59/mo →</button>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

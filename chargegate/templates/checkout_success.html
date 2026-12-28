@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="section">
+  <div class="container prose">
+    <h1>Subscription Active — Welcome to ChargeGate</h1>
+    {% if error_msg %}
+      <div class="alert-box alert-warn">{{ error_msg }}</div>
+    {% endif %}
+
+    {% if issued_key %}
+      <div class="alert-box alert-ok">
+        <strong>Your ChargeGate API Key (shown once — save it securely now):</strong><br>
+        <code style="display:inline-block;margin-top:8px;padding:8px 12px;background:#0f172a;color:#fff;border-radius:6px;font-size:0.95rem;word-break:break-all;">{{ issued_key }}</code>
+      </div>
+      <p>
+        Plan: <strong>{{ record.plan | capitalize }}</strong> (up to {{ record.monthly_limit }} dispute pre-checks/month, 0% success fee).
+        Paste this key into the <a href="/#checker">ChargeGate Checker</a> ("Already subscribed?") or pass it in the <span class="mono-code">X-API-Key</span> header to <span class="mono-code">POST {{ base_url }}/api/webhooks/dispute</span>.
+      </p>
+    {% elif record %}
+      <div class="alert-box alert-ok">
+        Your <strong>{{ record.plan | capitalize }}</strong> subscription is active (API key prefix <span class="mono-code">{{ record.key_prefix }}…</span>, up to {{ record.monthly_limit }} checks/month). For security, the full key is shown only once on initial activation. Need a key rotation? Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.
+      </div>
+    {% endif %}
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;">
+      <a href="/#checker" class="btn btn-primary">Open Unlimited Checker →</a>
+      <a href="/integrations" class="btn btn-outline">Webhook &amp; API Setup Guide</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

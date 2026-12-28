@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="section">
+  <div class="container prose">
+    <h1>Privacy Policy (Datenschutzerklärung)</h1>
+    <p><em>Last updated: 28 December 2026</em></p>
+
+    <h2>1. Controller</h2>
+    <p>
+      productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG, Reichenberger Str. 2, 94036 Passau, Germany
+      (Email: <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>).
+    </p>
+
+    <h2>2. Strict Zero-Retention for Dispute Evidence</h2>
+    <p>
+      Dispute narratives, support chat excerpts, usage/tracking logs, and optional Proof-of-Delivery (POD) photos submitted to ChargeGate are processed exclusively in volatile memory to generate your evidence check and Markdown/PDF dossier. <strong>ChargeGate does not store submitted dispute content, customer communications, or uploaded images on disk, in databases, or in application logs, and never trains models on your inputs.</strong>
+    </p>
+    <p>
+      Semantic rubric evaluation is performed via <strong>Decision Models (<span class="mono-code">reax-1.5</span>)</strong> exclusively in the EU tier on attested EU Trusted Execution Environment (TEE) hardware under zero-prompt-logging defaults. We recommend minimizing personal data (e.g., redacting full card numbers — never paste full PAN/CVV numbers).
+    </p>
+
+    <h2>3. Essential Technical &amp; Billing Processing</h2>
+    <ul>
+      <li><strong>Rate-limit protection (Art. 6(1)(f) GDPR):</strong> For the free tier (3 checks/24h), we store a salted SHA-256 hash of the client IP address for up to 48 hours to enforce the daily free limit, then automatically delete it. An anonymous session cookie (<span class="mono-code">cg_anon</span>) is strictly necessary for quota display.</li>
+      <li><strong>Aggregate funnel counters:</strong> We count anonymous, IP-free aggregate events (page views, sample loads, check runs, checkout clicks) without third-party ad trackers or cookies.</li>
+      <li><strong>Subscription billing (Art. 6(1)(b) &amp; (c) GDPR):</strong> Paid subscriptions are processed by <strong>Stripe Payments Europe, Ltd.</strong> We store only the Stripe customer/subscription identifier and a salted hash of your ChargeGate API key to authenticate API calls.</li>
+    </ul>
+
+    <h2>4. EU AI Act &amp; Human-in-the-Loop Classification</h2>
+    <p>
+      ChargeGate is an internal merchant decision-support tool for checking dispute evidence completeness and expected value prior to representment. Final decisions to contest or accept a dispute remain strictly with a human operator; ChargeGate does not make automated legal or consumer credit decisions.
+    </p>
+
+    <h2>5. Your Rights under GDPR</h2>
+    <p>
+      You have the right to access, rectification, erasure, restriction, data portability, and objection under Arts. 15–21 GDPR, and the right to lodge a complaint with a supervisory authority (e.g., Bayerisches Landesamt für Datenschutzaufsicht, Ansbach). Contact <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>.
+    </p>
+  </div>
+</section>
+{% endblock %}

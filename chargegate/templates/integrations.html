@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero-band">
+  <div class="container">
+    <div class="eyebrow">Stripe Webhooks · Shopify Payments · REST API</div>
+    <h1 style="margin:0 0 10px;font-size:clamp(1.7rem,3.1vw,2.45rem);letter-spacing:-0.03em;">
+      Connect Stripe &amp; Shopify Disputes to ChargeGate
+    </h1>
+    <p class="hero-sub">
+      Pre-score every incoming <span class="mono-code">charge.dispute.created</span> event automatically and route the calibrated EV verdict (<span class="mono-code">submit</span> / <span class="mono-code">collect_more</span> / <span class="mono-code">accept</span>) to your payment ops workflow for human final approval.
+    </p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container prose">
+    <h2>1. Instant Webhook Endpoint (Stripe &amp; Shopify JSON)</h2>
+    <p>Subscribe on Starter (€59/mo) or Agency (€149/mo) to receive your <span class="mono-code">cg_live_...</span> API key immediately on checkout completion, then POST dispute payloads to:</p>
+    <pre style="background:#0f172a;color:#e2e8f0;padding:16px;border-radius:10px;overflow-x:auto;font-size:0.82rem;"><code>curl -X POST {{ base_url }}/api/webhooks/dispute \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cg_live_YOUR_KEY" \
+  -d '{
+    "id": "dp_12345",
+    "platform": "stripe",
+    "reason_code": "fraudulent",
+    "amount": 289.00,
+    "currency": "EUR",
+    "days_to_deadline": 11,
+    "avs_match": true,
+    "cvv_match": true,
+    "policy_disclosed": true,
+    "support_chat": "Customer confirmed annual upgrade via billing email.",
+    "usage_and_tracking": "42 logins from matching IP 195.201.44.18 after purchase."
+  }'</code></pre>
+
+    <h2>2. Native Stripe <span class="mono-code">charge.dispute.created</span> Envelope Support</h2>
+    <p>
+      The endpoint natively recognizes standard Stripe webhook envelopes (<span class="mono-code">type: "charge.dispute.created"</span> with minor-unit amounts) and maps Stripe's <span class="mono-code">reason</span> and <span class="mono-code">evidence</span> fields directly into deterministic card-network checks + EU-TEE <span class="mono-code">reax-1.5</span> scoring.
+    </p>
+
+    <h2>3. Human-in-the-Loop Submission Safeguard</h2>
+    <p>
+      ChargeGate returns <span class="mono-code">verdict</span>, <span class="mono-code">p_win</span>, <span class="mono-code">ev_net</span>, <span class="mono-code">checks</span>, and <span class="mono-code">dossier_markdown</span> with <span class="mono-code">human_review_required: true</span>. It never auto-submits incomplete packets without your operator review.
+    </p>
+
+    <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">
+      <a href="/#checker" class="btn btn-outline">Test Interactive Checker</a>
+      <button type="button" class="btn btn-primary" data-checkout-plan="starter">Get Your API Key (€59/mo) →</button>
+    </div>
+  </div>
+</section>
+{% endblock %}
