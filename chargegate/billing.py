@@ -113,13 +113,16 @@ async def retrieve_subscription(settings: Settings, subscription_id: str) -> dic
 async def create_billing_portal_session(settings: Settings, customer_id: str) -> dict[str, Any]:
     if not settings.stripe_secret_key:
         raise RuntimeError("Stripe billing is not configured.")
+    data: dict[str, str] = {
+        "customer": customer_id,
+        "return_url": f"{settings.app_base_url}/pricing",
+    }
+    if settings.stripe_portal_config_id:
+        data["configuration"] = settings.stripe_portal_config_id
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.post(
             f"{STRIPE_API}/billing_portal/sessions",
-            data={
-                "customer": customer_id,
-                "return_url": f"{settings.app_base_url}/pricing",
-            },
+            data=data,
             auth=(settings.stripe_secret_key, ""),
         )
     if resp.status_code >= 400:

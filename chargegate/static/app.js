@@ -211,12 +211,12 @@
   if (reasonSelect) reasonSelect.addEventListener("change", syncCe3Visibility);
   if (cardNetworkSelect) cardNetworkSelect.addEventListener("change", syncCe3Visibility);
 
-  // Update regional Stripe default fees when currency changes (EU €20/€20, US $15/$15, UK £15/£15)
+  // Update regional Stripe default fees when currency changes (EU/UK 20/20, US 15/15)
   if (currencySelect) {
     currencySelect.addEventListener("change", function () {
       const df = document.getElementById("dispute_fee");
       const cf = document.getElementById("counter_fee");
-      const def = currencySelect.value === "EUR" ? 20 : 15;
+      const def = (currencySelect.value === "EUR" || currencySelect.value === "GBP") ? 20 : 15;
       if (df) df.value = def;
       if (cf) cf.value = def;
     });
@@ -250,6 +250,7 @@
     setChk("ce3_match_ip", s.ce3_match_ip);
     setChk("ce3_match_device", s.ce3_match_device);
     setChk("ce3_match_account", s.ce3_match_account);
+    setChk("ce3_match_email", s.ce3_match_email);
     setChk("ce3_match_shipping", s.ce3_match_shipping);
     setVal("support_chat", s.support_chat);
     setVal("usage_and_tracking", s.usage_and_tracking);
@@ -391,13 +392,23 @@
     const dossierEl = document.getElementById("resDossier");
     if (dossierEl) dossierEl.value = lastDossierMd;
 
-    // Populate clean print-only PDF view (M11 fix)
+    // Populate clean issuer-only formatted HTML print view (M11 & Minor 9 fix: no raw Markdown, no internal Part A)
     const printView = document.getElementById("printDossierView");
     if (printView) {
+      const doc = data.issuer_document || { title: "Chargeback Evidence Submission", subtitle: "", sections: [] };
+      const secsHtml = (doc.sections || []).map(function (sec) {
+        return (
+          '<div class="pd-section">' +
+          '<h2 style="margin:0 0 4px;font-size:13pt;color:#0f172a;">' + escapeHtml(sec.heading) + "</h2>" +
+          '<div class="pd-field">' + escapeHtml(sec.stripe_field) + "</div>" +
+          '<p class="pd-body">' + escapeHtml(sec.body) + "</p>" +
+          "</div>"
+        );
+      }).join("");
       printView.innerHTML =
-        '<h1 style="margin:0 0 6px;font-size:18pt;">ChargeGate Dispute Evidence Dossier</h1>' +
-        '<p style="margin:0 0 12px;color:#475569;font-size:10pt;">Generated at chargegate.app.mintapis.com · Zero-retention merchant decision support</p>' +
-        "<pre>" + escapeHtml(lastDossierMd) + "</pre>";
+        '<h1 style="margin:0 0 4px;font-size:17pt;color:#0f172a;">' + escapeHtml(doc.title) + "</h1>" +
+        '<p style="margin:0 0 16px;color:#475569;font-size:10pt;">' + escapeHtml(doc.subtitle) + "</p>" +
+        secsHtml;
       document.body.classList.add("has-print-dossier");
     }
 
@@ -421,6 +432,11 @@
 
   function showFormError(title, msg, showUpgrade) {
     const errEl = document.getElementById("resultError");
+    const contentEl = document.getElementById("resultContent");
+    const emptyEl = document.getElementById("resultEmpty");
+    if (contentEl) contentEl.style.display = "none";
+    if (emptyEl) emptyEl.style.display = "none";
+    document.body.classList.remove("has-print-dossier");
     if (!errEl) return;
     errEl.style.display = "block";
     errEl.innerHTML =
@@ -461,6 +477,7 @@
       ce3_match_ip: document.getElementById("ce3_match_ip").checked,
       ce3_match_device: document.getElementById("ce3_match_device").checked,
       ce3_match_account: document.getElementById("ce3_match_account").checked,
+      ce3_match_email: document.getElementById("ce3_match_email").checked,
       ce3_match_shipping: document.getElementById("ce3_match_shipping").checked,
       support_chat: document.getElementById("support_chat").value,
       usage_and_tracking: document.getElementById("usage_and_tracking").value,

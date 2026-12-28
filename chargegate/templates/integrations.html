@@ -39,10 +39,15 @@
     "usage_and_tracking": "42 logins from matching IP 195.201.44.18 after purchase."
   }'</code></pre>
 
-    <h2>2. Forwarding Stripe Event Objects Directly from Your Server</h2>
+    <h2>2. Accepted JSON Shapes (Custom JSON, Stripe Event Envelope, or Bare Stripe Dispute)</h2>
     <p>
-      If your backend receives a Stripe <span class="mono-code">charge.dispute.created</span> webhook, you can verify Stripe's signature on your server and forward the Stripe JSON object directly to <span class="mono-code">POST /api/v1/disputes/check</span> (or legacy alias <span class="mono-code">/api/webhooks/dispute</span>) with your <span class="mono-code">X-API-Key</span> header. ChargeGate automatically converts Stripe's minor-unit integer <span class="mono-code">amount</span> and parses <span class="mono-code">evidence_details.due_by</span> into remaining submission days.
+      <span class="mono-code">POST /api/v1/disputes/check</span> (and legacy alias <span class="mono-code">/api/webhooks/dispute</span>) accepts three shapes cleanly:
     </p>
+    <ul>
+      <li><strong>Stripe Event Envelope</strong> (<span class="mono-code">type: "charge.dispute.*"</span> with <span class="mono-code">data.object</span>): integer minor-unit <span class="mono-code">amount</span> is divided by 100 automatically, <span class="mono-code">evidence_details.due_by</span> is converted to remaining days, and <span class="mono-code">payment_method_details.card.brand</span> sets the card network.</li>
+      <li><strong>Bare Stripe Dispute Object</strong> (<span class="mono-code">object: "dispute"</span>): same automatic minor-unit conversion, <span class="mono-code">due_by</span> parsing, and card brand detection.</li>
+      <li><strong>Flat ChargeGate JSON</strong> (no <span class="mono-code">type: "charge.dispute.*"</span> and no <span class="mono-code">object: "dispute"</span>): <span class="mono-code">amount</span> is read directly in major currency units (e.g. <span class="mono-code">289.00</span>).</li>
+    </ul>
 
     <h2>3. Human-in-the-Loop Submission Safeguard</h2>
     <p>

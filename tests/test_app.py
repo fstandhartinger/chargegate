@@ -303,6 +303,164 @@ def test_rest_api_validation_due_by_and_security(env_and_client):
     # /api/track rejects unlisted events
     assert client.post("/api/track", json={"event": "evil_spam", "page": "/spam"}).status_code == 400
 
+    # N5 & Minors 2-5: bare Stripe dispute object converts minor units, reads card brand, accepts unrecognized, rejects NaN/neg/str bools
+    r_bare = client.post(
+        "/api/v1/disputes/check",
+        json={
+            "object": "dispute",
+            "id": "dp_bare_1",
+            "amount": 28900,
+            "currency": "gbp",
+            "reason": "unrecognized",
+            "payment_method_details": {"card": {"brand": "mastercard"}},
+            "avs_match": "false",
+        },
+        headers={"X-API-Key": raw_key},
+    )
+    assert r_bare.status_code == 200
+    bare_body = r_bare.json()
+    assert bare_body["amount"] == 289.0
+    assert bare_body["card_network"] == "mastercard"
+    assert bare_body["dispute_fee_sunk"] == 20.0
+    assert bare_body["counter_fee"] == 20.0
+
+    for bad_payload in [
+        {"amount": 100, "reason_code": "fraudulent", "ops_cost": "abc"},
+        {"amount": 100, "reason_code": "fraudulent", "counter_fee": -500},
+        {"amount": 100, "reason_code": "fraudulent", "ce3_prior_tx_count": "x"},
+    ]:
+        assert client.post("/api/v1/disputes/check", json=bad_payload, headers={"X-API-Key": raw_key}).status_code == 400
+
+
+def test_n1_n2_subscription_recovery_portal_and_plan_sync(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        monkeypatch.setenv("DATA_DIR", tmp)
+        monkeypatch.setenv("DATABASE_URL", "")
+        monkeypatch.setenv("DM_API_KEY", "")
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy")
+        monkeypatch.setenv("STRIPE_PRICE_STARTER", "price_starter_1")
+        monkeypatch.setenv("STRIPE_PRICE_AGENCY", "price_agency_1")
+        monkeypatch.setenv("SESSION_SECRET", "test-salt-n1n2")
+
+        fake_sub = {"status": "past_due", "items": {"data": [{"price": {"id": "price_starter_1"}}]}}
+
+        async def fake_retrieve_sub(_settings, _sub_id):
+            return fake_sub
+
+        async def fake_portal(_settings, customer_id):
+            return {"url": f"https://billing.stripe.com/session/{customer_id}"}
+
+        import chargegate.app as app_mod
+
+        monkeypatch.setattr(app_mod, "retrieve_subscription", fake_retrieve_sub)
+        monkeypatch.setattr(app_mod, "create_billing_portal_session", fake_portal)
+
+        app = app_mod.create_app()
+        store = Store(tmp, "test-salt-n1n2")
+        raw_key, _ = store.create_or_get_pro_key(
+            stripe_session_id="cs_n1",
+            stripe_customer_id="cus_n1",
+            stripe_subscription_id="sub_n1",
+            plan="starter",
+        )
+        # Force stale check timestamp and inactive flag
+        acc = store.lookup_api_key_any_status(raw_key)
+        store.update_sub_check(acc["key_hash"], False)
+
+        with TestClient(app) as tc:
+            # Inactive key can still open Billing Portal (N1)
+            rp = tc.post("/api/billing-portal", headers={"X-API-Key": raw_key})
+            assert rp.status_code == 200
+            assert "cus_n1" in rp.json()["portal_url"]
+
+            # past_due grace period reactivates key on Stripe check (N1)
+            payload = {"platform": "stripe", "reason_code": "fraudulent", "currency": "EUR", "amount": 200.0, "support_chat": "test " * 10}
+            r1 = tc.post("/api/check", json=payload, headers={"X-API-Key": raw_key, "X-ChargeGate-Test": "1"})
+            assert r1.status_code == 200
+            assert r1.json()["quota"]["monthly_limit"] == 200
+
+            # Switching subscription price to Agency syncs plan & limit to 1,000 (N2)
+            fake_sub["status"] = "active"
+            fake_sub["items"]["data"][0]["price"]["id"] = "price_agency_1"
+            # Mark inactive to force immediate recheck
+            store.update_sub_check(acc["key_hash"], False)
+            r2 = tc.post("/api/check", json=payload, headers={"X-API-Key": raw_key, "X-ChargeGate-Test": "1"})
+            assert r2.status_code == 200
+            assert r2.json()["quota"]["tier"] == "agency"
+            assert r2.json()["quota"]["monthly_limit"] == 1000
+
+            # Canceled subscription revokes access cleanly
+            fake_sub["status"] = "canceled"
+            store.update_sub_check(acc["key_hash"], False)
+            r3 = tc.post("/api/check", json=payload, headers={"X-API-Key": raw_key, "X-ChargeGate-Test": "1"})
+            assert r3.status_code == 401
+            # Even when canceled, Billing Portal stays accessible
+            assert tc.post("/api/billing-portal", headers={"X-API-Key": raw_key}).status_code == 200
+
+
+def test_n3_n4_negative_ev_accept_and_no_false_delivery_claim():
+    # N3: amount <= ops_cost MUST return ACCEPT (even if evidence is complete) and NEVER say "submit"
+    inp_unprof = DisputeInput(
+        platform="stripe",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=100.0,
+        ops_cost=150.0,
+        counter_fee=20.0,
+        days_to_deadline=10,
+        avs_match=True,
+        cvv_match=True,
+        support_chat="Customer confirmed purchase via billing email on 2026-12-03.",
+        usage_and_tracking="42 logins after purchase.",
+    )
+    dec_u = compute_final_decision(inp_unprof, evaluate_deterministic_rules(inp_unprof), None)
+    assert dec_u["verdict"] == "accept"
+    assert not any("submit" in a.lower() for a in dec_u["action_items"])
+
+    # N3: EV <= 0 with no closable gap -> ACCEPT
+    inp_neg = DisputeInput(
+        platform="stripe",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=100.0,
+        ops_cost=80.0,
+        counter_fee=20.0,
+        days_to_deadline=10,
+        avs_match=True,
+        cvv_match=True,
+        support_chat="Customer confirmed purchase via billing email on 2026-12-03.",
+        usage_and_tracking="42 logins after purchase.",
+    )
+    dec_n = compute_final_decision(inp_neg, evaluate_deterministic_rules(inp_neg), None)
+    assert dec_n["verdict"] == "accept"
+    assert not any("Package is complete" in a for a in dec_n["action_items"])
+
+    # N4: Default SaaS sample must NOT claim a physical delivery destination matched
+    s = SAMPLE_CASES["fraudulent_ce3"]
+    inp_saas = DisputeInput(
+        platform=s["platform"],
+        card_network=s["card_network"],
+        reason_code=s["reason_code"],
+        currency=s["currency"],
+        amount=s["amount"],
+        avs_match=s["avs_match"],
+        cvv_match=s["cvv_match"],
+        tracking_delivered=s["tracking_delivered"],
+        address_match=s["address_match"],
+        policy_disclosed=s["policy_disclosed"],
+        ce3_prior_tx_count=s["ce3_prior_tx_count"],
+        ce3_match_ip=s["ce3_match_ip"],
+        ce3_match_device=s["ce3_match_device"],
+        ce3_match_account=s["ce3_match_account"],
+        ce3_match_email=s["ce3_match_email"],
+        support_chat=s["support_chat"],
+        usage_and_tracking=s["usage_and_tracking"],
+    )
+    dec_s = compute_final_decision(inp_saas, evaluate_deterministic_rules(inp_saas), None)
+    assert "delivery destination" not in dec_s["dossier_markdown"]
+    assert "issuer_document" in dec_s
+    assert len(dec_s["issuer_document"]["sections"]) >= 2
+
 
 def test_pod_image_validation_and_multimodal_payload():
     buf = io.BytesIO()

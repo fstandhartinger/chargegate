@@ -62,7 +62,7 @@
     <p>For <strong>Visa Reason Code 10.4 (Other Fraud — Card-Absent Environment)</strong>, merchants can shift liability back to the issuer if all three conditions hold (Visa brand only):</p>
     <ol>
       <li><strong>Historical footprint:</strong> At least <strong>2 prior undisputed transactions</strong> settled with the same payment credential between <strong>120 and 365 calendar days</strong> before the disputed transaction date.</li>
-      <li><strong>Two matching core elements (including a primary element):</strong> At least <strong>2 data elements</strong> must match across both prior undisputed transactions AND the disputed transaction — chosen from IP Address, Device ID/Fingerprint, Customer Account ID, or Shipping Address — and <strong>at least one must be IP Address or Device ID</strong>.</li>
+      <li><strong>Two matching core elements (including a primary element):</strong> At least <strong>2 data elements</strong> must match across both prior undisputed transactions AND the disputed transaction — chosen from IP Address, Device ID/Fingerprint, Customer Account ID, Customer Email Address, or Shipping Address — and <strong>at least one must be IP Address or Device ID</strong>.</li>
       <li><strong>Exact Stripe API field:</strong> Submit the prior transaction records under <span class="mono-code">evidence.enhanced_evidence.visa_compelling_evidence_3</span> (verified against <a href="https://docs.stripe.com/disputes/api/visa-ce3" rel="noopener noreferrer" target="_blank">docs.stripe.com/disputes/api/visa-ce3</a>).</li>
     </ol>
 

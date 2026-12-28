@@ -82,6 +82,7 @@ class CheckRequest(BaseModel):
     ce3_match_ip: bool = False
     ce3_match_device: bool = False
     ce3_match_account: bool = False
+    ce3_match_email: bool = False
     ce3_match_shipping: bool = False
     support_chat: str = Field("", max_length=6000)
     usage_and_tracking: str = Field("", max_length=6000)
@@ -154,21 +155,38 @@ def create_app() -> FastAPI:
         return request.client.host if request.client else "unknown"
 
     async def _verify_active_pro_key(raw_key: str) -> dict[str, Any] | None:
-        acc = store.verify_api_key(raw_key)
+        # N1 & N2 fix: look up regardless of active flag, allow grace period for past_due,
+        # re-check inactive keys against Stripe to support payment recovery, and sync plan/limit from Stripe price ID.
+        acc = store.lookup_api_key_any_status(raw_key)
         if not acc:
             return None
-        # Live Stripe subscription freshness check (every 5 minutes) so cancellations revoke access automatically
         sub_id = acc.get("stripe_subscription_id")
         now = int(time.time())
-        if sub_id and settings.stripe_secret_key and (now - int(acc.get("last_sub_check") or 0)) > 300:
+        is_currently_active = int(acc.get("active") or 0) == 1
+        needs_refresh = (not is_currently_active) or ((now - int(acc.get("last_sub_check") or 0)) > 300)
+
+        if sub_id and settings.stripe_secret_key and needs_refresh:
             sub = await retrieve_subscription(settings, sub_id)
             if sub is not None:
                 status = str(sub.get("status") or "")
-                still_active = status in {"active", "trialing"}
-                store.update_sub_check(acc["key_hash"], still_active)
-                if not still_active:
-                    return None
-        return acc
+                still_active = status in {"active", "trialing", "past_due"}
+                plan = acc["plan"]
+                monthly_limit = int(acc["monthly_limit"])
+                items = (sub.get("items") or {}).get("data") or []
+                if items and isinstance(items[0], dict):
+                    price_id = (items[0].get("price") or {}).get("id")
+                    if price_id and settings.stripe_price_agency and price_id == settings.stripe_price_agency:
+                        plan = "agency"
+                        monthly_limit = 1000
+                    elif price_id and settings.stripe_price_starter and price_id == settings.stripe_price_starter:
+                        plan = "starter"
+                        monthly_limit = 200
+                store.update_sub_check(acc["key_hash"], still_active, plan=plan, monthly_limit=monthly_limit)
+                acc["active"] = 1 if still_active else 0
+                acc["plan"] = plan
+                acc["monthly_limit"] = monthly_limit
+                return acc if still_active else None
+        return acc if is_currently_active else None
 
     def _base_ctx(
         request: Request,
@@ -228,7 +246,7 @@ def create_app() -> FastAPI:
             f"Sitemap: {settings.app_base_url}/sitemap.xml\n"
         )
 
-    @app.get("/favicon.ico", include_in_schema=False)
+    @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
     async def favicon_ico():
         return RedirectResponse(url="/static/icon.svg", status_code=301)
 
@@ -402,7 +420,7 @@ def create_app() -> FastAPI:
                         "name": "What does Stripe Smart Disputes cost?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "According to Stripe's public pricing page (checked Dec 2026), Stripe Smart Disputes charges 30% of the disputed amount on won disputes and waives Stripe's countered-dispute fee. ChargeGate costs EUR 59/month flat with 0% commission (standard Stripe dispute fees still apply).",
+                            "text": "Stripe Smart Disputes charges 30% of the disputed amount on won disputes (and waives Stripe's manual countered-dispute fee, per Stripe dispute documentation). ChargeGate costs EUR 59/month flat with 0% commission (standard Stripe dispute fees still apply).",
                         },
                     },
                     {
@@ -689,6 +707,7 @@ def create_app() -> FastAPI:
             ce3_match_ip=payload.ce3_match_ip,
             ce3_match_device=payload.ce3_match_device,
             ce3_match_account=payload.ce3_match_account,
+            ce3_match_email=payload.ce3_match_email,
             ce3_match_shipping=payload.ce3_match_shipping,
             support_chat=payload.support_chat,
             usage_and_tracking=payload.usage_and_tracking,
@@ -732,6 +751,47 @@ def create_app() -> FastAPI:
             store.record_funnel_event("check_run", payload.reason_code)
         return decision
 
+    def _parse_float_field(raw_val: Any, name: str, default: float, min_v: float, max_v: float) -> float:
+        if raw_val is None:
+            return default
+        if isinstance(raw_val, bool):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be a number.")
+        try:
+            v = float(raw_val)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be a valid number.")
+        if not math.isfinite(v) or v < min_v or v > max_v:
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be between {min_v} and {max_v}.")
+        return v
+
+    def _parse_int_field(raw_val: Any, name: str, default: int, min_v: int, max_v: int) -> int:
+        if raw_val is None:
+            return default
+        if isinstance(raw_val, bool):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be an integer.")
+        try:
+            v = int(raw_val)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be an integer.")
+        if v < min_v or v > max_v:
+            raise HTTPException(status_code=400, detail=f"Field '{name}' must be between {min_v} and {max_v}.")
+        return v
+
+    def _parse_bool_field(raw_val: Any, default: bool = False) -> bool:
+        if raw_val is None:
+            return default
+        if isinstance(raw_val, bool):
+            return raw_val
+        if isinstance(raw_val, (int, float)):
+            return raw_val != 0
+        if isinstance(raw_val, str):
+            low = raw_val.strip().lower()
+            if low in {"true", "1", "yes"}:
+                return True
+            if low in {"false", "0", "no", ""}:
+                return False
+        raise HTTPException(status_code=400, detail="Boolean fields must be true or false.")
+
     async def _handle_rest_dispute_check(request: Request, x_api_key: str | None) -> dict[str, Any]:
         """Authenticated Backend REST API for Stripe/Shopify dispute objects (called from merchant backend/automation)."""
         pro_account = await _verify_active_pro_key(x_api_key or "")
@@ -761,6 +821,8 @@ def create_app() -> FastAPI:
         reason_raw = str(dispute_obj.get("reason") or dispute_obj.get("reason_code") or "").strip().lower()
         reason_map: dict[str, ReasonCode] = {
             "fraudulent": "fraudulent",
+            "unrecognized": "fraudulent",
+            "general": "fraudulent",
             "product_not_received": "product_not_received",
             "product_unacceptable": "product_unacceptable",
             "product_not_as_described": "product_unacceptable",
@@ -771,11 +833,13 @@ def create_app() -> FastAPI:
         if reason_raw not in reason_map:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unsupported or missing reason_code '{reason_raw}'. Supported: {', '.join(sorted(REASON_SPECS.keys()))}.",
+                detail=f"Unsupported or missing reason_code '{reason_raw}'. Supported: {', '.join(sorted(REASON_SPECS.keys()))} (plus Stripe aliases unrecognized/general).",
             )
         reason_code: ReasonCode = reason_map[reason_raw]
 
+        # N5 fix: detect BOTH Stripe event envelope AND bare Stripe dispute object (object == "dispute")
         is_stripe_event = str(body.get("type", "")).startswith("charge.dispute")
+        is_stripe_dispute_obj = is_stripe_event or str(dispute_obj.get("object", "")).strip().lower() == "dispute"
         amount_raw = dispute_obj.get("amount")
         if amount_raw is None or isinstance(amount_raw, bool):
             raise HTTPException(status_code=400, detail="Numeric 'amount' is required.")
@@ -783,7 +847,9 @@ def create_app() -> FastAPI:
             amount_num = float(amount_raw)
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Field 'amount' must be numeric.")
-        amount = amount_num / 100.0 if is_stripe_event and isinstance(amount_raw, int) else amount_num
+        if not math.isfinite(amount_num):
+            raise HTTPException(status_code=400, detail="Field 'amount' must be finite.")
+        amount = amount_num / 100.0 if is_stripe_dispute_obj and isinstance(amount_raw, int) else amount_num
         if amount <= 0 or amount > 250_000:
             raise HTTPException(status_code=400, detail="Field 'amount' must be between 0.01 and 250000.")
 
@@ -791,26 +857,29 @@ def create_app() -> FastAPI:
         if currency not in {"EUR", "USD", "GBP"}:
             raise HTTPException(status_code=400, detail=f"Unsupported currency '{currency}'. Supported: EUR, USD, GBP.")
 
-        # Parse real Stripe evidence_details.due_by Unix timestamp if present
         days_to_deadline = 10
         ev_details = dispute_obj.get("evidence_details")
-        if isinstance(ev_details, dict) and isinstance(ev_details.get("due_by"), (int, float)):
+        if isinstance(ev_details, dict) and isinstance(ev_details.get("due_by"), (int, float)) and not isinstance(ev_details.get("due_by"), bool):
             secs_left = float(ev_details["due_by"]) - time.time()
             days_to_deadline = max(0, min(120, math.ceil(secs_left / 86400.0)))
         elif "days_to_deadline" in dispute_obj:
-            try:
-                days_to_deadline = max(0, min(120, int(dispute_obj["days_to_deadline"])))
-            except (TypeError, ValueError):
-                raise HTTPException(status_code=400, detail="Field 'days_to_deadline' must be an integer.")
+            days_to_deadline = _parse_int_field(dispute_obj.get("days_to_deadline"), "days_to_deadline", 10, 0, 120)
 
-        card_net_raw = str(dispute_obj.get("card_network") or "visa").strip().lower()
+        # Minor 3 fix: read payment_method_details.card.brand from Stripe payloads when card_network is omitted
+        stripe_brand = (
+            ((dispute_obj.get("payment_method_details") or {}).get("card") or {}).get("brand")
+            if isinstance(dispute_obj.get("payment_method_details"), dict)
+            else None
+        )
+        card_net_raw = str(dispute_obj.get("card_network") or stripe_brand or "visa").strip().lower()
         card_network: CardNetwork = card_net_raw if card_net_raw in {"visa", "mastercard", "amex", "other"} else "other"
 
-        platform_raw = "stripe" if is_stripe_event else str(dispute_obj.get("platform", "stripe")).strip().lower()
+        platform_raw = "stripe" if is_stripe_dispute_obj else str(dispute_obj.get("platform", "stripe")).strip().lower()
         platform: Platform = "shopify" if platform_raw == "shopify" else "stripe"
 
         ev = dispute_obj.get("evidence") if isinstance(dispute_obj.get("evidence"), dict) else {}
-        default_fee = 20.0 if currency == "EUR" else 15.0
+        # Minor 5 fix: EU (EUR) and UK (GBP) Stripe dispute fees default to 20; US (USD) defaults to 15
+        default_fee = 20.0 if currency in {"EUR", "GBP"} else 15.0
 
         inp = DisputeInput(
             platform=platform,
@@ -818,22 +887,23 @@ def create_app() -> FastAPI:
             reason_code=reason_code,
             currency=currency,
             amount=amount,
-            dispute_fee=float(dispute_obj.get("dispute_fee", default_fee)),
-            counter_fee=float(dispute_obj.get("counter_fee", default_fee)),
-            ops_cost=float(dispute_obj.get("ops_cost", 15.0)),
+            dispute_fee=_parse_float_field(dispute_obj.get("dispute_fee"), "dispute_fee", default_fee, 0.0, 500.0),
+            counter_fee=_parse_float_field(dispute_obj.get("counter_fee"), "counter_fee", default_fee, 0.0, 500.0),
+            ops_cost=_parse_float_field(dispute_obj.get("ops_cost"), "ops_cost", 15.0, 0.0, 1000.0),
             days_to_deadline=days_to_deadline,
-            tracking_delivered=bool(ev.get("shipping_tracking_number") or dispute_obj.get("tracking_delivered")),
-            address_match=bool(ev.get("shipping_address") or dispute_obj.get("address_match")),
-            policy_disclosed=bool(ev.get("refund_policy_disclosure") or ev.get("cancellation_policy_disclosure") or dispute_obj.get("policy_disclosed")),
-            pod_or_signature_attached=bool(ev.get("shipping_documentation") or dispute_obj.get("pod_or_signature_attached")),
-            avs_match=bool(dispute_obj.get("avs_match", False)),
-            cvv_match=bool(dispute_obj.get("cvv_match", False)),
-            three_ds_authenticated=bool(dispute_obj.get("three_ds_authenticated", False)),
-            ce3_prior_tx_count=int(dispute_obj.get("ce3_prior_tx_count", 0) or 0),
-            ce3_match_ip=bool(dispute_obj.get("ce3_match_ip", False)),
-            ce3_match_device=bool(dispute_obj.get("ce3_match_device", False)),
-            ce3_match_account=bool(dispute_obj.get("ce3_match_account", False)),
-            ce3_match_shipping=bool(dispute_obj.get("ce3_match_shipping", False)),
+            tracking_delivered=bool(ev.get("shipping_tracking_number")) or _parse_bool_field(dispute_obj.get("tracking_delivered"), False),
+            address_match=bool(ev.get("shipping_address")) or _parse_bool_field(dispute_obj.get("address_match"), False),
+            policy_disclosed=bool(ev.get("refund_policy_disclosure") or ev.get("cancellation_policy_disclosure")) or _parse_bool_field(dispute_obj.get("policy_disclosed"), False),
+            pod_or_signature_attached=bool(ev.get("shipping_documentation")) or _parse_bool_field(dispute_obj.get("pod_or_signature_attached"), False),
+            avs_match=_parse_bool_field(dispute_obj.get("avs_match"), False),
+            cvv_match=_parse_bool_field(dispute_obj.get("cvv_match"), False),
+            three_ds_authenticated=_parse_bool_field(dispute_obj.get("three_ds_authenticated"), False),
+            ce3_prior_tx_count=_parse_int_field(dispute_obj.get("ce3_prior_tx_count"), "ce3_prior_tx_count", 0, 0, 50),
+            ce3_match_ip=_parse_bool_field(dispute_obj.get("ce3_match_ip"), False),
+            ce3_match_device=_parse_bool_field(dispute_obj.get("ce3_match_device"), False),
+            ce3_match_account=_parse_bool_field(dispute_obj.get("ce3_match_account"), False),
+            ce3_match_email=_parse_bool_field(dispute_obj.get("ce3_match_email"), False),
+            ce3_match_shipping=_parse_bool_field(dispute_obj.get("ce3_match_shipping"), False),
             support_chat=str(ev.get("customer_communication") or dispute_obj.get("support_chat") or "")[:5500],
             usage_and_tracking=str(ev.get("access_activity_log") or ev.get("uncategorized_text") or dispute_obj.get("usage_and_tracking") or "")[:5500],
         )
@@ -881,7 +951,8 @@ def create_app() -> FastAPI:
 
     @app.post("/api/billing-portal")
     async def api_billing_portal(x_api_key: str | None = Header(default=None)):
-        pro_account = store.verify_api_key(x_api_key or "")
+        # N1 fix: allow any known key with a Stripe customer ID (including past_due/canceled) to access Billing Portal
+        pro_account = store.lookup_api_key_any_status(x_api_key or "")
         if not pro_account or not pro_account.get("stripe_customer_id"):
             raise HTTPException(status_code=401, detail="Valid ChargeGate API key required.")
         try:

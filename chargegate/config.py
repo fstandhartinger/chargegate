@@ -18,6 +18,7 @@ class Settings:
     stripe_publishable_key: str
     stripe_price_starter: str
     stripe_price_agency: str
+    stripe_portal_config_id: str
     stripe_webhook_secret: str
     session_secret: str
     database_url: str
@@ -41,6 +42,7 @@ def get_settings() -> Settings:
         stripe_publishable_key=os.getenv("STRIPE_PUBLISHABLE_KEY", "").strip(),
         stripe_price_starter=os.getenv("STRIPE_PRICE_STARTER", "").strip(),
         stripe_price_agency=os.getenv("STRIPE_PRICE_AGENCY", "").strip(),
+        stripe_portal_config_id=os.getenv("STRIPE_PORTAL_CONFIG_ID", "").strip(),
         stripe_webhook_secret=os.getenv("STRIPE_WEBHOOK_SECRET", "").strip(),
         session_secret=os.getenv("SESSION_SECRET", "").strip() or "cg-ephemeral-dev-only",
         database_url=os.getenv("DATABASE_URL", "").strip(),

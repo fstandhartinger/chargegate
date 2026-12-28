@@ -1,4 +1,4 @@
-"""Deterministic card-network rules, Visa CE 3.0 verification, EV gate, and issuer dossier export."""
+"""Deterministic card-network rules, Visa CE 3.0 verification, EV gate, and clean issuer dossier export."""
 
 from __future__ import annotations
 
@@ -130,13 +130,14 @@ SAMPLE_CASES: dict[str, dict[str, Any]] = {
         "cvv_match": True,
         "three_ds_authenticated": False,
         "tracking_delivered": False,
-        "address_match": True,
+        "address_match": False,
         "policy_disclosed": True,
         "pod_or_signature_attached": False,
         "ce3_prior_tx_count": 2,
         "ce3_match_ip": True,
         "ce3_match_device": True,
         "ce3_match_account": True,
+        "ce3_match_email": True,
         "ce3_match_shipping": False,
         "support_chat": (
             "2026-12-03 09:14 UTC — Customer (alex@nordicops.example) emailed support from the billing email on file: "
@@ -174,6 +175,7 @@ SAMPLE_CASES: dict[str, dict[str, Any]] = {
         "ce3_match_ip": False,
         "ce3_match_device": False,
         "ce3_match_account": False,
+        "ce3_match_email": False,
         "ce3_match_shipping": False,
         "support_chat": (
             "2026-12-19 — Customer wrote in Shopify Inbox: 'Tracking says delivered on Dec 17, but nothing was in my lobby. "
@@ -208,6 +210,7 @@ SAMPLE_CASES: dict[str, dict[str, Any]] = {
         "ce3_match_ip": False,
         "ce3_match_device": False,
         "ce3_match_account": False,
+        "ce3_match_email": False,
         "ce3_match_shipping": False,
         "support_chat": (
             "2026-11-28 — Customer emailed support@example: 'Please cancel my subscription before December.' "
@@ -243,6 +246,7 @@ class DisputeInput:
     ce3_match_ip: bool = False
     ce3_match_device: bool = False
     ce3_match_account: bool = False
+    ce3_match_email: bool = False
     ce3_match_shipping: bool = False
     support_chat: str = ""
     usage_and_tracking: str = ""
@@ -289,12 +293,12 @@ def evaluate_deterministic_rules(inp: DisputeInput) -> RuleAssessment:
         matched_elements.append("Device ID/fingerprint")
     if inp.ce3_match_account:
         matched_elements.append("Account ID")
+    if inp.ce3_match_email:
+        matched_elements.append("Customer email address")
     if inp.ce3_match_shipping:
         matched_elements.append("Shipping address")
     has_primary_ce3_element = inp.ce3_match_ip or inp.ce3_match_device
 
-    # Strict Visa CE 3.0 qualification: Visa brand + fraudulent (10.4) + >=2 prior undisputed charges
-    # + >=2 matching elements with at least one primary element (IP or Device ID) + actual evidence records
     ce3_qualified = (
         inp.card_network == "visa"
         and inp.reason_code == "fraudulent"
@@ -548,7 +552,7 @@ def compute_final_decision(
     rules: RuleAssessment,
     ai_result: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Combine deterministic rules with live reax-1.5 rubric probabilities into an EV recommendation."""
+    """Combine deterministic rules with live reax-1.5 rubric probabilities into a consistent EV recommendation."""
     spec = REASON_SPECS[inp.reason_code]
 
     ai_available = bool(ai_result and ai_result.get("status") == "ok")
@@ -599,12 +603,26 @@ def compute_final_decision(
     disputifier_fee = round(min(250.0, inp.amount * 0.20), 2)
 
     has_blocking_missing = any(c.status == "missing" for c in rules.missing_critical)
+    has_closable_gap = bool(rules.missing_critical) or (
+        ai_critical_gap not in (None, "none_ready_to_submit", "contradiction_in_support_chat")
+    )
     contradiction_flag = ai_critical_gap == "contradiction_in_support_chat"
+    unprofitable_even_at_100 = inp.amount <= inp.ops_cost
 
+    # N3 fix: consistent EV gate logic — never recommend COLLECT MORE when unprofitable even at 100% win
+    # or when EV <= 0 and no closable gap exists.
     if rules.deadline_expired:
         verdict = "accept"
         verdict_label = "ACCEPT LOSS (DEADLINE EXPIRED)"
         verdict_reason = "Submission window has closed. Card networks automatically reject late evidence."
+    elif unprofitable_even_at_100:
+        verdict = "accept"
+        verdict_label = "ACCEPT LOSS"
+        verdict_reason = (
+            f"Dispute amount ({inp.amount:.2f} {inp.currency}) does not exceed internal ops cost "
+            f"({inp.ops_cost:.2f} {inp.currency}), so fighting loses money even at 100% win odds "
+            f"(net EV {ev_net:+.2f} {inp.currency})."
+        )
     elif contradiction_flag and p_win < 0.30:
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
@@ -612,12 +630,12 @@ def compute_final_decision(
             f"Support log contradicts the merchant rebuttal (estimated win readiness {round(p_win * 100)}%, "
             f"net EV {ev_net:+.2f} {inp.currency}). Save ops time and avoid extra countered-dispute fees."
         )
-    elif ev_net <= 0 and p_win < 0.35:
+    elif ev_net <= 0 and (not has_closable_gap or p_win < 0.35):
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
         verdict_reason = (
-            f"Expected net recovery ({ev_net:+.2f} {inp.currency}) is negative at {round(p_win * 100)}% win readiness "
-            f"(break-even requires >= {round(breakeven_p * 100)}%). Accepting saves team time and countered fees."
+            f"Expected net EV is negative ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
+            f"(break-even requires >= {round(breakeven_p * 100)}%). Accepting saves ops time and countered fees."
         )
     elif p_win >= 0.56 and ev_net > 0 and not has_blocking_missing and ai_critical_gap in (None, "none_ready_to_submit", "weak_rebuttal_narrative"):
         verdict = "submit"
@@ -626,19 +644,19 @@ def compute_final_decision(
             f"Strong evidence package (estimated win readiness {round(p_win * 100)}%, expected net EV +{ev_net:.2f} {inp.currency}). "
             f"Review and paste the clean issuer submission text below before the {inp.days_to_deadline}-day cutoff."
         )
-    elif ev_net > 0 or (inp.amount >= 75 and inp.days_to_deadline >= 2 and not contradiction_flag):
+    elif has_closable_gap and inp.days_to_deadline >= 2 and not contradiction_flag and (ev_net > 0 or inp.amount > inp.ops_cost + inp.counter_fee * 0.5):
         verdict = "collect_more"
         verdict_label = "COLLECT MISSING PROOF FIRST"
         verdict_reason = (
-            f"Estimated win readiness is {round(p_win * 100)}% (EV {ev_net:+.2f} {inp.currency}), and high-impact gaps "
+            f"Estimated win readiness is {round(p_win * 100)}% (EV {ev_net:+.2f} {inp.currency}), and closable evidence gaps "
             f"remain. Collect the missing items listed below before your {inp.days_to_deadline}-day cutoff, then re-check."
         )
     else:
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
         verdict_reason = (
-            f"Low expected value ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness. "
-            f"Not worth fighting unless stronger proof exists."
+            f"Expected net EV ({ev_net:+.2f} {inp.currency}) at {round(p_win * 100)}% win readiness does not justify fighting "
+            f"(break-even requires >= {round(breakeven_p * 100)}%)."
         )
 
     gap_labels = {
@@ -657,17 +675,24 @@ def compute_final_decision(
     }
 
     action_items: list[str] = []
-    if ai_critical_gap and ai_critical_gap != "none_ready_to_submit":
-        action_items.append(f"Rubric Gap — {gap_short.get(ai_critical_gap, ai_critical_gap)}: {gap_labels.get(ai_critical_gap, ai_critical_gap)}")
-    for item in rules.missing_critical:
-        if item.uplift_hint:
-            action_items.append(f"[{item.stripe_field}] {item.uplift_hint}")
-        else:
-            action_items.append(f"[{item.stripe_field}] {item.detail}")
-    if not action_items:
-        action_items.append("Package is complete. Copy Part B (Clean Issuer Submission Text) below and submit in Stripe Dashboard or Shopify Admin after human review.")
+    if verdict == "accept":
+        action_items.append(
+            "Accept this dispute inside Stripe Dashboard or Shopify Admin to save ops time and avoid incremental countered-dispute fees."
+        )
+        if ai_critical_gap == "contradiction_in_support_chat":
+            action_items.append(f"Root cause flagged: {gap_labels['contradiction_in_support_chat']}")
+    else:
+        if ai_critical_gap and ai_critical_gap != "none_ready_to_submit":
+            action_items.append(f"Rubric Gap — {gap_short.get(ai_critical_gap, ai_critical_gap)}: {gap_labels.get(ai_critical_gap, ai_critical_gap)}")
+        for item in rules.missing_critical:
+            if item.uplift_hint:
+                action_items.append(f"[{item.stripe_field}] {item.uplift_hint}")
+            else:
+                action_items.append(f"[{item.stripe_field}] {item.detail}")
+        if not action_items:
+            action_items.append("Package is complete. Copy Part B (Clean Issuer Submission Text) below and submit in Stripe Dashboard or Shopify Admin after human review.")
 
-    dossier_md = build_evidence_dossier(
+    dossier_md, issuer_sections = build_evidence_dossier(
         inp=inp,
         spec=spec,
         rules=rules,
@@ -741,6 +766,11 @@ def compute_final_decision(
             "error": (ai_result or {}).get("error"),
         },
         "dossier_markdown": dossier_md,
+        "issuer_document": {
+            "title": f"Chargeback Representment Evidence — {spec.label} ({spec.visa_mc_codes})",
+            "subtitle": f"{inp.platform.capitalize()} · {inp.card_network.upper()} · {inp.amount:.2f} {inp.currency}",
+            "sections": issuer_sections,
+        },
     }
 
 
@@ -754,8 +784,8 @@ def build_evidence_dossier(
     ev_net: float,
     action_items: list[str],
     ai_gap_text: str,
-) -> str:
-    """Generate a two-part Markdown dossier: internal merchant audit + clean issuer submission text."""
+) -> tuple[str, list[dict[str, str]]]:
+    """Generate two-part Markdown dossier AND clean structured issuer-only sections for PDF printing."""
     verified_signals: list[str] = []
     if inp.avs_match:
         verified_signals.append("AVS address verification matched")
@@ -767,10 +797,53 @@ def build_evidence_dossier(
         verified_signals.append("refund and cancellation terms were disclosed prior to checkout")
     if inp.tracking_delivered:
         verified_signals.append("carrier tracking confirms delivery prior to dispute date")
-    if inp.address_match:
+    # N4 fix: never claim a physical delivery occurred unless tracking_delivered is also true
+    if inp.address_match and inp.tracking_delivered:
         verified_signals.append("delivery destination matches verified checkout shipping address")
+    elif inp.address_match:
+        verified_signals.append("customer address was verified at checkout")
     if inp.pod_or_signature_attached or inp.has_pod_image:
         verified_signals.append("Proof-of-Delivery / signed delivery documentation is attached")
+
+    rebuttal_body = f"Merchant respectfully contests this {spec.label} ({spec.visa_mc_codes}) dispute for {inp.amount:.2f} {inp.currency}."
+    if verified_signals:
+        rebuttal_body += " Corroborated transaction records confirm: " + "; ".join(verified_signals) + "."
+
+    issuer_sections: list[dict[str, str]] = [
+        {
+            "heading": "Rebuttal Summary",
+            "stripe_field": "evidence.uncategorized_text",
+            "body": rebuttal_body,
+        }
+    ]
+    if rules.ce3_qualified:
+        issuer_sections.append(
+            {
+                "heading": "Visa Compelling Evidence 3.0",
+                "stripe_field": "evidence.enhanced_evidence.visa_compelling_evidence_3",
+                "body": (
+                    f"This Visa 10.4 dispute qualifies under Visa Compelling Evidence 3.0: {inp.ce3_prior_tx_count} prior "
+                    f"undisputed transactions settled between 120 and 365 days before the disputed charge share matching "
+                    f"core elements ({', '.join(rules.ce3_matched_names)})."
+                ),
+            }
+        )
+    if inp.usage_and_tracking.strip():
+        issuer_sections.append(
+            {
+                "heading": "Fulfillment / Access & Activity Logs",
+                "stripe_field": "evidence.access_activity_log / evidence.shipping_documentation",
+                "body": inp.usage_and_tracking.strip(),
+            }
+        )
+    if inp.support_chat.strip():
+        issuer_sections.append(
+            {
+                "heading": "Customer Communication",
+                "stripe_field": "evidence.customer_communication",
+                "body": inp.support_chat.strip(),
+            }
+        )
 
     lines = [
         f"# ChargeGate Dispute Dossier — {spec.label} ({spec.visa_mc_codes})",
@@ -804,34 +877,10 @@ def build_evidence_dossier(
         "",
         "## Part B — Clean Issuer Submission Package (Copy & Paste into Stripe / Shopify)",
         "",
-        "### Rebuttal Summary (`evidence.uncategorized_text`)",
-        f"Merchant respectfully contests this {spec.label} ({spec.visa_mc_codes}) dispute for {inp.amount:.2f} {inp.currency}.",
     ])
-    if verified_signals:
-        lines.append("Corroborated transaction records confirm: " + "; ".join(verified_signals) + ".")
-    if rules.ce3_qualified:
-        lines.extend([
-            "",
-            "### Visa Compelling Evidence 3.0 (`evidence.enhanced_evidence.visa_compelling_evidence_3`)",
-            (
-                f"This Visa 10.4 dispute qualifies under Visa Compelling Evidence 3.0: {inp.ce3_prior_tx_count} prior "
-                f"undisputed transactions settled between 120 and 365 days before the disputed charge share matching "
-                f"core elements ({', '.join(rules.ce3_matched_names)})."
-            ),
-        ])
+    for sec in issuer_sections:
+        lines.append(f"### {sec['heading']} (`{sec['stripe_field']}`)")
+        lines.append(sec["body"])
+        lines.append("")
 
-    if inp.usage_and_tracking.strip():
-        lines.extend([
-            "",
-            "### Fulfillment / Access & Activity Logs (`evidence.access_activity_log` / `evidence.shipping_documentation`)",
-            inp.usage_and_tracking.strip(),
-        ])
-
-    if inp.support_chat.strip():
-        lines.extend([
-            "",
-            "### Customer Communication (`evidence.customer_communication`)",
-            inp.support_chat.strip(),
-        ])
-
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip(), issuer_sections

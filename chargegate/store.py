@@ -243,24 +243,31 @@ class Store:
                 "monthly_limit": monthly_limit,
             }
 
-    def verify_api_key(self, raw_key: str) -> dict[str, Any] | None:
+    def lookup_api_key_any_status(self, raw_key: str) -> dict[str, Any] | None:
+        """Look up a ChargeGate API key regardless of active flag (enables recovery & billing portal access)."""
         if not raw_key or not raw_key.startswith("cg_live_"):
             return None
         key_hash = self._hash(raw_key.strip())
         if self.backend == "postgres":
             with self._pg_connect() as conn, conn.cursor() as cur:
                 cur.execute(
-                    "SELECT key_hash, key_prefix, plan, stripe_customer_id, stripe_subscription_id, active, monthly_limit, last_sub_check FROM api_keys WHERE key_hash = %s AND active = 1",
+                    "SELECT key_hash, key_prefix, plan, stripe_customer_id, stripe_subscription_id, active, monthly_limit, last_sub_check FROM api_keys WHERE key_hash = %s",
                     (key_hash,),
                 )
                 row = cur.fetchone()
                 return dict(row) if row else None
         with self._lock, self._sqlite_connect() as conn:
             row = conn.execute(
-                "SELECT key_hash, key_prefix, plan, stripe_customer_id, stripe_subscription_id, active, monthly_limit, last_sub_check FROM api_keys WHERE key_hash = ? AND active = 1",
+                "SELECT key_hash, key_prefix, plan, stripe_customer_id, stripe_subscription_id, active, monthly_limit, last_sub_check FROM api_keys WHERE key_hash = ?",
                 (key_hash,),
             ).fetchone()
             return dict(row) if row else None
+
+    def verify_api_key(self, raw_key: str) -> dict[str, Any] | None:
+        acc = self.lookup_api_key_any_status(raw_key)
+        if not acc or int(acc.get("active") or 0) != 1:
+            return None
+        return acc
 
     def get_monthly_usage(self, key_hash: str) -> int:
         ym = time.strftime("%Y-%m", time.gmtime())
@@ -301,9 +308,29 @@ class Store:
             row = conn.execute("SELECT count FROM monthly_usage WHERE key_hash = ? AND ym = ?", (key_hash, ym)).fetchone()
             return int(row["count"]) if row else 1
 
-    def update_sub_check(self, key_hash: str, active: bool) -> None:
+    def update_sub_check(
+        self,
+        key_hash: str,
+        active: bool,
+        plan: str | None = None,
+        monthly_limit: int | None = None,
+    ) -> None:
         now = int(time.time())
         act_int = 1 if active else 0
+        if plan is not None and monthly_limit is not None:
+            if self.backend == "postgres":
+                with self._pg_connect() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE api_keys SET active = %s, plan = %s, monthly_limit = %s, last_sub_check = %s WHERE key_hash = %s",
+                        (act_int, plan, monthly_limit, now, key_hash),
+                    )
+                return
+            with self._lock, self._sqlite_connect() as conn:
+                conn.execute(
+                    "UPDATE api_keys SET active = ?, plan = ?, monthly_limit = ?, last_sub_check = ? WHERE key_hash = ?",
+                    (act_int, plan, monthly_limit, now, key_hash),
+                )
+            return
         if self.backend == "postgres":
             with self._pg_connect() as conn, conn.cursor() as cur:
                 cur.execute(
