@@ -4,7 +4,7 @@ set -euo pipefail
 
 : "${CHARGEGATE_API_KEY:?Set CHARGEGATE_API_KEY (cg_live_...)}"
 
-curl -sS -X POST "https://chargegate.app.mintapis.com/api/v1/disputes/check" \
+curl -sS -X POST "https://chargegate.decisionmodels.io/api/v1/disputes/check" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: ${CHARGEGATE_API_KEY}" \
   -d '{

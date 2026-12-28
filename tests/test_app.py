@@ -701,3 +701,16 @@ def test_pod_image_validation_and_multimodal_payload():
     assert path == "/v1/multimodal"
     assert len(payload["questions"]) == 3
     assert len(payload["images"]) == 1
+
+
+def test_older_host_redirects_pages_but_serves_api_and_checkout(env_and_client):
+    _, client = env_and_client
+    old = {"Host": "chargegate.app.mintapis.com", "X-ChargeGate-Test": "1"}
+    r = client.get("/pricing?a=1", headers=old, follow_redirects=False)
+    assert r.status_code == 301 and r.headers["location"] == "https://chargegate.decisionmodels.io/pricing?a=1"
+    assert client.get("/healthz", headers=old, follow_redirects=False).status_code == 200
+    assert client.get("/checkout/success?session_id=x", headers=old, follow_redirects=False).status_code == 200
+    assert client.get("/checkout/cancel", headers=old, follow_redirects=False).status_code == 200
+    for path in ("/api/v1/disputes/check", "/api/webhooks/dispute", "/api/webhooks/stripe", "/api/billing-portal"):
+        assert client.post(path, headers=old, json={}, follow_redirects=False).status_code in (400, 401, 422, 503)
+    assert "chargegate.app.mintapis.com" not in client.get("/pricing", headers={"X-ChargeGate-Test": "1"}).text

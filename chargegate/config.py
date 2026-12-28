@@ -30,10 +30,16 @@ class Settings:
     contact_email: str
 
 
+# Older public address: pages redirect (301); API, webhooks, running checkouts and files are served there directly.
+LEGACY_HOSTS = frozenset({"chargegate.app.mintapis.com"})
+LEGACY_DIRECT_PREFIXES = ("/api/", "/checkout/", "/static/", "/healthz")
+INDEXNOW_KEY = "734625d4225ff065f9528bca681d870c"  # public by design (indexnow.org)
+
+
 def get_settings() -> Settings:
     return Settings(
         app_name="ChargeGate",
-        app_base_url=os.getenv("APP_BASE_URL", "https://chargegate.app.mintapis.com").rstrip("/"),
+        app_base_url=os.getenv("APP_BASE_URL", "https://chargegate.decisionmodels.io").rstrip("/"),
         dm_api_url=os.getenv("DM_API_URL", "https://api.decisionmodels.io").rstrip("/"),
         dm_api_key=os.getenv("DM_API_KEY", "").strip(),
         dm_model=os.getenv("DM_MODEL", "reax-1.5").strip() or "reax-1.5",

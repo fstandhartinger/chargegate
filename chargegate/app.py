@@ -24,7 +24,7 @@ from chargegate.billing import (
     retrieve_subscription,
     verify_stripe_webhook_signature,
 )
-from chargegate.config import get_settings
+from chargegate.config import INDEXNOW_KEY, LEGACY_DIRECT_PREFIXES, LEGACY_HOSTS, get_settings
 from chargegate.dm_client import evaluate_with_reax, validate_pod_image_data_url
 from chargegate.engine import (
     REASON_SPECS,
@@ -127,6 +127,16 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
+        host = (request.headers.get("host") or "").split(":")[0].lower()
+        if (
+            host in LEGACY_HOSTS
+            and request.method in ("GET", "HEAD")
+            and not request.url.path.startswith(LEGACY_DIRECT_PREFIXES)
+        ):
+            query = f"?{request.url.query}" if request.url.query else ""
+            return RedirectResponse(
+                f"{settings.app_base_url}{request.url.path}{query}", status_code=301, headers={"Cache-Control": "public, max-age=3600"}
+            )
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -246,6 +256,10 @@ def create_app() -> FastAPI:
             "Disallow: /checkout/\n\n"
             f"Sitemap: {settings.app_base_url}/sitemap.xml\n"
         )
+
+    @app.api_route(f"/{INDEXNOW_KEY}.txt", methods=["GET", "HEAD"], response_class=PlainTextResponse, include_in_schema=False)
+    async def indexnow_key() -> PlainTextResponse:
+        return PlainTextResponse(INDEXNOW_KEY)
 
     @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
     async def favicon_ico():

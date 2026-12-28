@@ -21,7 +21,7 @@ PLANS: dict[str, dict[str, Any]] = {
         "price_eur": 59,
         "monthly_limit": 200,
         "limit_label": "Up to 200 dispute pre-checks / month",
-        "submit_message": "EUR 59/month net plus applicable VAT. 0% success fee, up to 200 dispute pre-checks/month, EU-tier reax-1.5 + REST API. Cancel anytime in the Stripe Billing Portal on chargegate.app.mintapis.com/pricing.",
+        "submit_message": "EUR 59/month net plus applicable VAT. 0% success fee, up to 200 dispute pre-checks/month, EU-tier reax-1.5 + REST API. Cancel anytime in the Stripe Billing Portal on chargegate.decisionmodels.io/pricing.",
     },
     "agency": {
         "id": "agency",
@@ -29,7 +29,7 @@ PLANS: dict[str, dict[str, Any]] = {
         "price_eur": 149,
         "monthly_limit": 1000,
         "limit_label": "Up to 1,000 dispute pre-checks / month · Multi-store",
-        "submit_message": "EUR 149/month net plus applicable VAT. 0% success fee, up to 1,000 dispute pre-checks/month across multiple Stripe & Shopify stores. Cancel anytime in the Stripe Billing Portal on chargegate.app.mintapis.com/pricing.",
+        "submit_message": "EUR 149/month net plus applicable VAT. 0% success fee, up to 1,000 dispute pre-checks/month across multiple Stripe & Shopify stores. Cancel anytime in the Stripe Billing Portal on chargegate.decisionmodels.io/pricing.",
     },
 }
 
