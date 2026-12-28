@@ -679,10 +679,17 @@ def compute_final_decision(
     elif contradiction_flag and (p_win < 0.35 or ev_net <= 0):
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
-        verdict_reason = (
-            f"Support log contradicts the merchant rebuttal (estimated win readiness {round(p_win * 100)}%, "
-            f"net EV {ev_net:+.2f} {inp.currency}). Save ops time and avoid extra countered-dispute fees."
-        )
+        if ev_net > 0:
+            verdict_reason = (
+                f"Support log contradicts the merchant rebuttal (estimated win readiness {round(p_win * 100)}%, "
+                f"raw EV {ev_net:+.2f} {inp.currency}). The support-chat contradiction overrides the positive EV — "
+                f"contesting an unhonored promise risks issuer rejection and extra fees."
+            )
+        else:
+            verdict_reason = (
+                f"Support log contradicts the merchant rebuttal (estimated win readiness {round(p_win * 100)}%, "
+                f"net EV {ev_net:+.2f} {inp.currency}). Save ops time and avoid extra countered-dispute fees."
+            )
     elif ev_net <= 0 and (not has_closable_gap or ev_reachable <= 0 or inp.days_to_deadline < 2):
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
@@ -712,6 +719,21 @@ def compute_final_decision(
             f"remain (closing gaps can reach ~{round(p_win_reachable * 100)}% / {ev_reachable:+.2f} {inp.currency}). "
             f"Collect the missing items listed below before your {inp.days_to_deadline}-day cutoff, then re-check."
         )
+    elif ev_net > 0 and not contradiction_flag:
+        verdict = "submit"
+        verdict_label = "SUBMIT WITH CURRENT EVIDENCE"
+        if has_closable_gap:
+            verdict_reason = (
+                f"Expected net EV is positive (+{ev_net:.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
+                f"(break-even {round(breakeven_p * 100)}%), with only {inp.days_to_deadline} day(s) left before cutoff. "
+                f"Submit your current evidence now — and add any open items below if you can before the deadline."
+            )
+        else:
+            verdict_reason = (
+                f"Expected net EV is positive (+{ev_net:.2f} {inp.currency}) at {round(p_win * 100)}% win readiness "
+                f"(break-even {round(breakeven_p * 100)}%), even with moderate win odds. Review and paste the clean "
+                f"issuer submission text below before the {inp.days_to_deadline}-day cutoff."
+            )
     else:
         verdict = "accept"
         verdict_label = "ACCEPT LOSS"
@@ -743,13 +765,14 @@ def compute_final_decision(
         if ai_critical_gap == "contradiction_in_support_chat":
             action_items.append(f"Root cause flagged: {gap_labels['contradiction_in_support_chat']}")
     else:
+        item_prefix = "Add if you can before cutoff — " if (verdict == "submit" and has_closable_gap) else ""
         if ai_critical_gap and ai_critical_gap != "none_ready_to_submit":
-            action_items.append(f"Rubric Gap — {gap_short.get(ai_critical_gap, ai_critical_gap)}: {gap_labels.get(ai_critical_gap, ai_critical_gap)}")
+            action_items.append(f"{item_prefix}Rubric Gap — {gap_short.get(ai_critical_gap, ai_critical_gap)}: {gap_labels.get(ai_critical_gap, ai_critical_gap)}")
         for item in rules.missing_critical:
             if item.uplift_hint:
-                action_items.append(f"[{item.stripe_field}] {item.uplift_hint}")
+                action_items.append(f"{item_prefix}[{item.stripe_field}] {item.uplift_hint}")
             else:
-                action_items.append(f"[{item.stripe_field}] {item.detail}")
+                action_items.append(f"{item_prefix}[{item.stripe_field}] {item.detail}")
         if not action_items:
             action_items.append("Package is complete. Copy Part B (Clean Issuer Submission Text) below and submit in Stripe Dashboard or Shopify Admin after human review.")
 

@@ -558,6 +558,136 @@ def test_n3_n4_negative_ev_accept_and_no_false_delivery_claim():
     assert len(dec_s["issuer_document"]["sections"]) >= 2
 
 
+def test_r4_positive_ev_never_accepts_and_4000_case_invariants():
+    import random
+
+    # Critic R4 live repro: EUR 1000 PNR, 1 day left, tracking+POD, missing address_match -> MUST submit (not accept)
+    inp_1d = DisputeInput(
+        platform="stripe",
+        card_network="visa",
+        reason_code="product_not_received",
+        currency="EUR",
+        amount=1000.0,
+        counter_fee=20.0,
+        ops_cost=15.0,
+        days_to_deadline=1,
+        tracking_delivered=True,
+        pod_or_signature_attached=True,
+        address_match=False,
+        support_chat="Carrier confirms delivery on Dec 20 with signed POD document.",
+        usage_and_tracking="DHL tracking delivered Dec 20 with signature.",
+    )
+    ai_strong = {
+        "status": "ok",
+        "model": "reax-1.5",
+        "tier": "EU",
+        "execution_region": "eu-fin",
+        "answers": {
+            "evidence_strength": {"noul": 0.81},
+            "dispute_outcome": {"score": 3},
+            "critical_gap": {"choice": "none_ready_to_submit", "confidence": 0.72},
+        },
+    }
+    dec_1d = compute_final_decision(inp_1d, evaluate_deterministic_rules(inp_1d), ai_strong)
+    assert dec_1d["verdict"] == "submit"
+    assert dec_1d["verdict_label"] == "SUBMIT WITH CURRENT EVIDENCE"
+    assert dec_1d["ev_net"] > 500
+    assert any("Add if you can before cutoff" in a for a in dec_1d["action_items"])
+
+    # Critic R4 10-day EUR 1000 fraud case (AI off, AI 0.5, AI 0.7) -> MUST submit
+    inp_10d = DisputeInput(
+        platform="stripe",
+        card_network="visa",
+        reason_code="fraudulent",
+        currency="EUR",
+        amount=1000.0,
+        counter_fee=20.0,
+        ops_cost=15.0,
+        days_to_deadline=10,
+        avs_match=True,
+        cvv_match=True,
+        support_chat="Customer confirmed workspace upgrade from billing email.",
+        usage_and_tracking="15 authenticated logins after purchase date.",
+    )
+    rules_10d = evaluate_deterministic_rules(inp_10d)
+    assert compute_final_decision(inp_10d, rules_10d, None)["verdict"] == "submit"
+    for noul in (0.5, 0.7):
+        ai_mid = {
+            "status": "ok",
+            "answers": {
+                "evidence_strength": {"noul": noul},
+                "dispute_outcome": {"score": 2},
+                "critical_gap": {"choice": "none_ready_to_submit", "confidence": 0.6},
+            },
+        }
+        assert compute_final_decision(inp_10d, rules_10d, ai_mid)["verdict"] == "submit"
+
+    # R4 Minor 2: contradiction with positive EV still accepts and explains contradiction overrides EV
+    ai_contra = {
+        "status": "ok",
+        "answers": {
+            "evidence_strength": {"noul": 0.25},
+            "dispute_outcome": {"score": 1},
+            "critical_gap": {"choice": "contradiction_in_support_chat", "confidence": 0.85},
+        },
+    }
+    dec_c = compute_final_decision(inp_10d, rules_10d, ai_contra)
+    assert dec_c["verdict"] == "accept"
+    assert dec_c["ev_net"] > 0
+    assert "overrides the positive EV" in dec_c["verdict_reason"]
+
+    # Randomized 4,000-case invariant check across all reason codes, deadlines, amounts, fees, and AI outcomes
+    rng = random.Random(20261228)
+    reasons = ["fraudulent", "product_not_received", "product_unacceptable", "subscription_canceled", "credit_not_processed", "duplicate"]
+    gaps = [None, "none_ready_to_submit", "missing_delivery_or_usage_proof", "missing_policy_or_consent_proof", "contradiction_in_support_chat", "weak_rebuttal_narrative"]
+    for _ in range(4000):
+        inp = DisputeInput(
+            platform=rng.choice(["stripe", "shopify"]),
+            card_network=rng.choice(["visa", "mastercard", "amex", "other"]),
+            reason_code=rng.choice(reasons),
+            currency=rng.choice(["EUR", "USD", "GBP"]),
+            amount=rng.choice([10.0, 29.0, 50.0, 100.0, 185.0, 300.0, 1000.0, 5000.0]),
+            counter_fee=rng.choice([0.0, 15.0, 20.0, 50.0]),
+            ops_cost=rng.choice([0.0, 10.0, 15.0, 50.0, 75.0, 80.0, 120.0]),
+            days_to_deadline=rng.choice([0, 1, 2, 3, 7, 14]),
+            avs_match=rng.choice([True, False]),
+            cvv_match=rng.choice([True, False]),
+            three_ds_authenticated=rng.choice([True, False]),
+            tracking_delivered=rng.choice([True, False]),
+            address_match=rng.choice([True, False]),
+            policy_disclosed=rng.choice([True, False]),
+            pod_or_signature_attached=rng.choice([True, False]),
+            ce3_prior_tx_count=rng.choice([0, 1, 2, 3]),
+            ce3_match_ip=rng.choice([True, False]),
+            ce3_match_device=rng.choice([True, False]),
+            ce3_match_account=rng.choice([True, False]),
+            ce3_match_email=rng.choice([True, False]),
+            support_chat="" if rng.random() < 0.35 else "Customer correspondence record spanning more than 25 chars.",
+            usage_and_tracking="" if rng.random() < 0.35 else "Account usage and carrier tracking log over 25 chars.",
+        )
+        rules = evaluate_deterministic_rules(inp)
+        ai_res = None
+        if rng.random() < 0.75:
+            ai_res = {
+                "status": "ok",
+                "answers": {
+                    "evidence_strength": {"noul": round(rng.random(), 2)},
+                    "dispute_outcome": {"score": rng.randint(0, 4)},
+                    "critical_gap": {"choice": rng.choice(gaps), "confidence": 0.7},
+                },
+            }
+        dec = compute_final_decision(inp, rules, ai_res)
+        v = dec["verdict"]
+        ev = dec["ev_net"]
+        contra = bool(ai_res and ai_res["answers"]["critical_gap"]["choice"] == "contradiction_in_support_chat")
+        if v == "submit":
+            assert ev > 0 and not rules.deadline_expired and not contra
+        elif v == "accept" and ev > 0:
+            assert rules.deadline_expired or contra
+        if v == "accept":
+            assert not any("submit" in a.lower() for a in dec["action_items"])
+
+
 def test_pod_image_validation_and_multimodal_payload():
     buf = io.BytesIO()
     Image.new("RGB", (64, 64), color=(10, 120, 220)).save(buf, format="PNG")
